@@ -1,4 +1,4 @@
-import { completeEmailFields, resolveEmailTag, type FieldValues, type Tag } from '@inbox/schema';
+import { decodeEmail, completeEmailFields, resolveEmailTag, type FieldValues, type Tag } from '@inbox/schema';
 
 export const id = (n: number) => String(n).padStart(26, '0');
 let sequence = 0;
@@ -6,6 +6,7 @@ const emailTag = { id: id(0), kind: 'tag', fields: completeEmailFields([], () =>
 export const ids = resolveEmailTag(emailTag);
 
 type Entry = {
+  revision: string;
   id: string; field_values: FieldValues; tag_ids: string[]; title: string; body: string;
   archived?: boolean; deleted?: boolean;
 };
@@ -14,12 +15,12 @@ type Search = {
   filter: { kind: string; conditions: { kind: string; field_id: string; tag_id: string; operator: string; value: unknown }[] };
 };
 
-export type Call = 'get' | 'schema' | 'link' | 'put' | 'create' | 'search' | 'archive' | 'read' | 'warn';
+export type Call = 'get' | 'schema' | 'link' | 'put' | 'create' | 'search' | 'archive' | 'read' | 'warn' | 'body' | 'fields';
 
 export class Fake {
   tag: Pick<Tag, 'id' | 'kind' | 'fields'> | undefined = emailTag;
   entries: Entry[] = [];
-  files = new Map<string, { filename: string; content_type: string; data?: string }>();
+  files = new Map<string, { filename: string; content_type: string; data?: string; bytes?: Uint8Array }>();
   calls: Call[] = [];
   searches: Search[] = [];
   emptyPage = false;
@@ -36,13 +37,21 @@ export class Fake {
     return result;
   }
 
+  private missing(values: FieldValues) {
+    const mail = decodeEmail(values, ids);
+    const files = [mail.htmlBody, mail.rawEml, ...mail.attachments ?? [], ...mail.inlineAssets?.map(a => a.file) ?? []];
+    const file_id = files.find(file => file && this.files.get(file)?.data === undefined);
+    if (file_id) return Response.json({ error: 'entry_rejected', problem: { code: 'file_missing', file_id } }, { status: 400 });
+  }
+
   fetch = async (url: string, init: RequestInit) => {
     const request = new Request(url, init);
     const path = new URL(url).pathname;
-    const call = init.method === 'PUT' ? 'put' : path.endsWith('/upload-links') ? 'link' :
+    const call = path.endsWith('/body') ? 'body' : init.method === 'PUT' ? 'put' : path.endsWith('/upload-links') ? 'link' :
       path.includes('/tags/') ? 'schema' :
       path.endsWith('/search') ? 'search' : path.endsWith('/entries') ? 'create' :
-      request.method === 'GET' ? 'read' : String(init.body).includes('archived') ? 'archive' : 'warn';
+      request.method === 'GET' ? 'read' : String(init.body).includes('archived') ? 'archive' :
+      String(init.body).includes(ids.fields.snippet) ? 'fields' : 'warn';
     const response = await this.external(call, async () => {
       const override = this.intercept?.(call);
       if (override) return override;
@@ -51,7 +60,8 @@ export class Fake {
         if (!file || request.headers.get('x-miloa-transfer-token') !== 'transfer' || request.headers.has('authorization')) {
           return new Response(null, { status: 403 });
         }
-        file.data = await request.text();
+        file.bytes = new Uint8Array(await request.arrayBuffer());
+        file.data = new TextDecoder().decode(file.bytes);
         return Response.json({ status: 'ready' });
       }
       if (request.headers.get('authorization') !== 'Bearer private-token' ||
@@ -65,7 +75,9 @@ export class Fake {
         return Response.json({ file_id, url: 'https://files.test/' + file_id, token: 'transfer', max_size: this.maxSize });
       }
       if (call === 'create') {
-        const entry = { ...await request.json<Entry>(), id: id(1000 + this.entries.length) };
+        const entry = { ...await request.json<Entry>(), id: id(1000 + this.entries.length), revision: 'r1' };
+        const error = this.missing(entry.field_values);
+        if (error) return error;
         this.entries.push(entry);
         return Response.json(entry);
       }
@@ -84,8 +96,21 @@ export class Fake {
           }));
         return Response.json({ entries, next_cursor: null });
       }
-      const entry = this.entries.find(entry => path.endsWith('/' + entry.id));
+      const entry = this.entries.find(entry => path.endsWith('/' + entry.id + (call === 'body' ? '/body' : '')));
       if (!entry || entry.deleted) return new Response(null, { status: 404 });
+      if (call === 'body') {
+        const update = await request.json<{ expected_revision: string; body: string }>();
+        if (update.expected_revision !== entry.revision) return new Response(null, { status: 409 });
+        entry.body = update.body;
+        entry.revision += 'b';
+      }
+      if (call === 'fields') {
+        const update = await request.json<Entry>();
+        const field_values = { ...entry.field_values, ...update.field_values };
+        const error = this.missing(field_values);
+        if (error) return error;
+        Object.assign(entry, update, { field_values, revision: entry.revision + 'f' });
+      }
       if (call === 'archive') entry.archived = (await request.json<{ archived: boolean }>()).archived;
       if (call === 'warn') entry.field_values = { ...entry.field_values, ...(await request.json<Entry>()).field_values };
       return Response.json(entry);

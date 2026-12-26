@@ -155,7 +155,7 @@ No mail is routed to the Worker during this step.
    {"gate":null,"counts":{"queued":0,"done":0,"duplicate":0,"failed":0},"messages":[]}
    ```
 
-   Without `ADMIN_TOKEN` set, both `/status` and `/retry` return 404; a wrong token returns 401. This check does not test `MILOA_TOKEN` or `INBOX_CONFIG`; the first incoming message does.
+   Without `ADMIN_TOKEN` set, `/status`, `/retry`, and `/reimport` return 404; a wrong token returns 401. This check does not test `MILOA_TOKEN` or `INBOX_CONFIG`; the first incoming message does.
 
 ### 5. Set up fallback forwarding and alerts
 
@@ -268,15 +268,15 @@ If an `addTag` target cannot be added (for example, missing permission, unknown 
 
 Optional string; defaults to `"fallback"`.
 
-- `"fallback"`: attach the original `.eml` in `Raw EML` only when import is partial.
+- `"fallback"`: attach the original `.eml` in `Raw EML` only when import is partial, or keep it when re-importing an entry that already has `Raw EML` attached.
 - `"always"`: always attach the original `.eml` in `Raw EML`.
 
 ### `rawRetentionDays`
 
 Optional integer `>= 1`. When omitted, original `.eml` files stay in R2 indefinitely.
 
-- Counts from when a message finished importing; originals for `queued` and `failed` messages are never deleted.
-- After you add `rawRetentionDays`, cleanup starts with the next incoming message or the next `POST /retry`.
+- Counts from when a message first finished importing (re-importing does not extend retention); originals for `queued` and `failed` messages are never deleted.
+- After you add `rawRetentionDays`, cleanup starts with the next incoming message, the next `POST /retry`, or the next accepted `POST /reimport`.
 - Do not use an R2 bucket lifecycle rule instead: a lifecycle rule would also delete originals for messages not yet imported.
 - Once an original is deleted from R2, that message cannot be re-imported.
 
@@ -313,7 +313,7 @@ Keep your local `bucket_name` edit in `packages/worker/wrangler.jsonc`. Secrets,
 
 ### Manage retention
 
-Set or adjust `rawRetentionDays` in `packages/worker/config.json`, validate it, and upload `INBOX_CONFIG` using the steps in [Change configuration](#change-configuration). Cleanup begins on the next message or the next `POST /retry`.
+Set or adjust `rawRetentionDays` in `packages/worker/config.json`, validate it, and upload `INBOX_CONFIG` using the steps in [Change configuration](#change-configuration). Cleanup begins on the next incoming message, the next `POST /retry`, or the next accepted `POST /reimport`.
 
 ### Check status and stuck mail
 
@@ -354,6 +354,29 @@ Set or adjust `rawRetentionDays` in `packages/worker/config.json`, validate it, 
    ```
 
    Mail rejected by Cloudflare itself never reaches the Worker; check **Email Routing > Activity log** in the Cloudflare dashboard.
+
+### Re-import a message
+
+After updating the Worker, you can re-import messages one at a time while their original `.eml` remains in R2 (for example, messages over 8 MiB that an older version imported with headers only).
+
+1. With `ADMIN_TOKEN` set, queue a re-import by miloa entry ID:
+
+   ```bash
+   curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" "https://<worker-url>/reimport?entry_id=<entry-id>"
+   ```
+
+   - `entry_id` is the 26-character miloa entry ID, not the numeric ledger `id` from `/status` and not the email `Message-ID` header.
+   - Responses: `{"queued":1}` when one completed (`done`) message is queued; `{"queued":0}` when no completed message matches, the message is in progress or failed, or its original is recorded as deleted.
+   - Error statuses: `404` when `ADMIN_TOKEN` is unset, `401` on token mismatch, and `400` when `entry_id` is missing or malformed.
+
+2. Check progress and errors asynchronously with `GET /status`. If a re-import moves to `failed`, `POST /retry` requeues `failed` messages as usual.
+
+What re-import updates and preserves:
+
+- Updates the entry body, `Snippet`, `HTML Body`, `Attachments`, `Inline Assets`, `Raw EML`, and `Import Warnings`. Manual edits to those parts can be overwritten.
+- Preserves `Read`, `Starred`, tags, archived state, subject, and `Thread ID`.
+- Does not restore an entry deleted in miloa.
+- Does not reset R2 retention (`rawRetentionDays` still counts from when the message first finished importing). While a re-import is `queued` or `failed`, the original stays in R2 even past expiration for recovery or `POST /retry`; once it succeeds, the original deadline applies again and an already-expired original becomes eligible for deletion.
 
 ### Stop using the Worker
 

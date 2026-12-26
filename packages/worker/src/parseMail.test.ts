@@ -146,7 +146,7 @@ test('limits UTF-8 after escaping and only marks omitted content', async () => {
   const mail = await parseMail(bytes(header + '日'.repeat(30000)));
   expect(mail.snippet).toBe('日'.repeat(341));
   expect(encoder.encode(mail.body).length).toBeLessThanOrEqual(65536);
-  expect(mail.body).toMatch(/^日{21837,21845}\n\n…（本文省略）$/);
+  expect(mail.body).toMatch(/^日{21837,21845}\n\n… \(Message truncated\)$/);
 });
 
 test('retains HTML and attachments before referenced images, counting the original in the limit', async () => {
@@ -170,16 +170,18 @@ test('allows 256 files when no original was requested', async () => {
   expect(withRaw.needsRawEml).toBe(true);
 });
 
-test('imports only headers of a 25 MiB email without changing the original', async () => {
+test('keeps the beginning of a 25 MiB message without changing the original', async () => {
   const raw = new Uint8Array(25 * 1024 * 1024).fill(65);
   encoder.encodeInto('Subject: Large\r\nFrom: sender@example.test\r\nMessage-ID: <Big>\r\n\r\nSubject: body\r\n', raw);
   const mail = await parseMail(raw.buffer);
   expect(mail).toMatchObject({
-    subject: 'Large', fromAddress: 'sender@example.test', messageId: 'Big', body: '', snippet: '',
+    subject: 'Large', fromAddress: 'sender@example.test', messageId: 'Big',
     needsRawEml: true, attachments: [], inlineAssets: [],
   });
   expect(mail.html).toBeUndefined();
   expect(mail.warnings).toHaveLength(1);
+  expect(mail.body).toMatch(/^Subject: body[\s\S]+… \(Message truncated\)$/);
+  expect(mail.snippet).toMatch(/^Subject: body A/);
   expect(raw.at(-1)).toBe(65);
 });
 
@@ -201,7 +203,7 @@ test('keeps HTML intact and finds references beyond the text limit', async () =>
     'Content-Type: text/html\r\n\r\n' + content, file('last'))));
   expect(mail.html).toBe(content);
   expect(mail.inlineAssets[0]?.contentId).toBe('last');
-  expect(mail.body.endsWith('…（本文省略）')).toBe(true);
+  expect(mail.body.endsWith('… (Message truncated)')).toBe(true);
   expect(encoder.encode(mail.body).length).toBe(65536);
   expect(mail.snippet).toBe('a'.repeat(1024));
 });
@@ -263,7 +265,7 @@ test('cleans NUL in IDs before storage and thread matching', async () => {
 
 test('truncation never splits a Markdown escape', async () => {
   const mail = await parseMail(bytes('Subject: truncate\n\n' + '*'.repeat(32769)));
-  expect(mail.body).toBe('\\*'.repeat(32756) + '\n\n…（本文省略）');
+  expect(mail.body).toBe('\\*'.repeat(32755) + '\n\n… (Message truncated)');
 });
 
 test('reads body and inline images when HTML omits head and body delimiters', async () => {
@@ -278,7 +280,7 @@ test('marks HTML omitted after a paragraph that exactly fills the body', async (
   const html = 'Content-Type: text/html\r\n\r\n<p>' + full + '</p>';
   expect((await parseMail(bytes(html))).body).toBe(full);
   const mail = await parseMail(bytes(html + '<p>tail</p>'));
-  expect(mail.body.endsWith('\n\n…（本文省略）')).toBe(true);
+  expect(mail.body.endsWith('\n\n… (Message truncated)')).toBe(true);
   expect(encoder.encode(mail.body)).toHaveLength(65536);
 });
 
@@ -288,4 +290,18 @@ test.each(['\r\n', '\n'])('excludes %j line endings from the header budget', asy
   const mail = await parseMail(bytes(padding + headers.join(eol)));
   expect(mail.needsRawEml).toBe(true);
   expect(mail.messageId).toBe('at-limit');
+});
+
+test('extracts readable text from oversized HTML, keeps later attachments and reserves the original', async () => {
+  const input = multipart('mixed', 'outer',
+    'Content-Type: text/html; charset=utf-8\r\n\r\n<p>Visible</p>' + 'x'.repeat(8 * 1024 * 1024),
+    'Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: binary\r\n\r\nA\0\r',
+    'Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n\r\nYQ==\r\nYg==');
+  const mail = await parseMail(bytes(input));
+  expect(mail.body).toMatch(/^Visible\nx+[\s\S]+… \(Message truncated\)$/);
+  expect(mail.html).toBeUndefined();
+  expect(mail.needsRawEml).toBe(true);
+  expect(mail.warnings.join()).toContain('text/html');
+  expect(mail.attachments[0]?.bytes).toEqual(new Uint8Array([65, 0, 13]));
+  expect(mail.attachments[1]?.bytes).toEqual(new Uint8Array([97, 98]));
 });

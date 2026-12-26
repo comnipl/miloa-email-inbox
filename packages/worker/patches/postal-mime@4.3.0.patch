@@ -11,7 +11,7 @@ index 40c59f60c85570578ec39347f401ddea87e6c3e3..ad8d187ebaf94ff8184539010a26ec9d
      ['iso2022jp2', 'iso-2022-jp'],
      ['junet', 'iso-2022-jp'],
 diff --git a/dist/cjs/mime-node.js b/dist/cjs/mime-node.js
-index 74155be3ee2b09e9d0440d9adfef7e0a35c2bc66..763de49ddd7988f9a728b02fb981b8c9a9681876 100644
+index 74155be3ee2b09e9d0440d9adfef7e0a35c2bc66..341a876c8393824be241cc83e4f1fdba38138488 100644
 --- a/dist/cjs/mime-node.js
 +++ b/dist/cjs/mime-node.js
 @@ -135,6 +135,9 @@ class MimeNode {
@@ -32,18 +32,53 @@ index 74155be3ee2b09e9d0440d9adfef7e0a35c2bc66..763de49ddd7988f9a728b02fb981b8c9
              // A multipart without the boundary RFC 2046 5.1.1 requires, or with one it does
              // not allow, has no parts to find, and its body used to be dropped without a
              // trace. RFC 2045 5.2 recommends reading an invalid Content-Type as plain text,
+@@ -617,6 +621,11 @@ class MimeNode {
+             .toLowerCase()
+             .match(/^[ \t]*([\w-]+)/) || ['', ''])[1];
+         this.setupContentDecoder(this.contentTransferEncoding.encoding);
++        if (this.postalMime.partDecoder) {
++            const kind = this.contentType.multipart ? 'multipart' :
++                this.postalMime.isInlineTextNode(this) ? this.contentType.parsed.value : 'attachment';
++            this.contentDecoder = this.postalMime.partDecoder(kind, this.contentTransferEncoding.encoding, this.contentDecoder);
++        }
+         // the lines live on in rawHeaderLines and headers, so the raw copies are released
+         this.headerLines = [];
+     }
 diff --git a/dist/cjs/postal-mime.d.ts b/dist/cjs/postal-mime.d.ts
-index c87bf3350b1a28149e8f7d05b3ede62393d445fe..7a18991ebc84ed241fa26c2ad0b26ea9cb8fea60 100644
+index c87bf3350b1a28149e8f7d05b3ede62393d445fe..29d132921768820e9e76ddfda4e19cad3ec9c37d 100644
 --- a/dist/cjs/postal-mime.d.ts
 +++ b/dist/cjs/postal-mime.d.ts
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,14 @@
  // the named exports and the types as a namespace.
  import type { Email, PostalMimeOptions, RawEmail } from './types.js';
  declare class PostalMime {
 +    readonly invalidMultipart?: true;
++    partDecoder?: (kind: 'multipart' | 'text/plain' | 'text/html' | 'attachment', encoding: string, decoder: {
++        update(line: Uint8Array, lineBreak: Uint8Array): void;
++        finalize(boundaryEnded: boolean): Promise<ArrayBuffer>;
++    }) => {
++        update(line: Uint8Array, lineBreak: Uint8Array): void;
++        finalize(boundaryEnded: boolean): Promise<ArrayBuffer> | (() => Uint8Array) | null;
++    };
      /**
       * Parses a raw email message
       *
+diff --git a/dist/cjs/postal-mime.js b/dist/cjs/postal-mime.js
+index 18cbc21c7ef664ac8183248b289e7de5dca13d72..6fef6ca17146dd77dbbf935bd9e36d336137dea4 100644
+--- a/dist/cjs/postal-mime.js
++++ b/dist/cjs/postal-mime.js
+@@ -316,7 +316,10 @@ class PostalMime {
+         if (node.contentId) {
+             attachment.contentId = node.contentId;
+         }
+-        switch (node.contentType.parsed.value) {
++        if (typeof content === 'function') {
++            Object.defineProperty(attachment, 'content', { enumerable: true, get: content });
++        }
++        else switch (node.contentType.parsed.value) {
+             // Special handling for calendar events
+             case 'text/calendar':
+             case 'application/ics': {
 diff --git a/dist/esm/decode-strings.js b/dist/esm/decode-strings.js
 index 7108f8d81519aca5639d2e9e2ee4774aab28c0cc..264d17e846f8d1d1ff4dbc588801d46fea20eae5 100644
 --- a/dist/esm/decode-strings.js
@@ -57,7 +92,7 @@ index 7108f8d81519aca5639d2e9e2ee4774aab28c0cc..264d17e846f8d1d1ff4dbc588801d46f
      ['iso2022jp2', 'iso-2022-jp'],
      ['junet', 'iso-2022-jp'],
 diff --git a/dist/esm/mime-node.js b/dist/esm/mime-node.js
-index 59c5fd195d6e58276e6957816d0653a8f7866ace..c78a4d0b194d9c6bf6e2412c262941782ec55a1b 100644
+index 59c5fd195d6e58276e6957816d0653a8f7866ace..0ed13ce07465c59f5310b410d0f3c81f7471eb31 100644
 --- a/dist/esm/mime-node.js
 +++ b/dist/esm/mime-node.js
 @@ -130,6 +130,9 @@ export default class MimeNode {
@@ -78,15 +113,50 @@ index 59c5fd195d6e58276e6957816d0653a8f7866ace..c78a4d0b194d9c6bf6e2412c26294178
              // A multipart without the boundary RFC 2046 5.1.1 requires, or with one it does
              // not allow, has no parts to find, and its body used to be dropped without a
              // trace. RFC 2045 5.2 recommends reading an invalid Content-Type as plain text,
+@@ -612,6 +616,11 @@ export default class MimeNode {
+             .toLowerCase()
+             .match(/^[ \t]*([\w-]+)/) || ['', ''])[1];
+         this.setupContentDecoder(this.contentTransferEncoding.encoding);
++        if (this.postalMime.partDecoder) {
++            const kind = this.contentType.multipart ? 'multipart' :
++                this.postalMime.isInlineTextNode(this) ? this.contentType.parsed.value : 'attachment';
++            this.contentDecoder = this.postalMime.partDecoder(kind, this.contentTransferEncoding.encoding, this.contentDecoder);
++        }
+         // the lines live on in rawHeaderLines and headers, so the raw copies are released
+         this.headerLines = [];
+     }
 diff --git a/dist/esm/postal-mime.d.ts b/dist/esm/postal-mime.d.ts
-index 23b0d5665f19de64417e00ae521b8fb9ded48f84..2ff14b905d3d192356f85240a1ee1981492b0d72 100644
+index 23b0d5665f19de64417e00ae521b8fb9ded48f84..686df85044b305b036d8e636f872e24df950eee3 100644
 --- a/dist/esm/postal-mime.d.ts
 +++ b/dist/esm/postal-mime.d.ts
-@@ -5,6 +5,7 @@ export { addressParser, decodeWords };
+@@ -5,6 +5,14 @@ export { addressParser, decodeWords };
  export type { Address, AddressGroup, AddressParserOptions, Attachment, AttachmentDisposition, AttachmentEncoding, Email, Header, HeaderLine, Mailbox, Otp, PostalMimeOptions, RawEmail } from './types.js';
  export type { ErrorCode, PostalMimeError } from './errors.js';
  export default class PostalMime {
 +    readonly invalidMultipart?: true;
++    partDecoder?: (kind: 'multipart' | 'text/plain' | 'text/html' | 'attachment', encoding: string, decoder: {
++        update(line: Uint8Array, lineBreak: Uint8Array): void;
++        finalize(boundaryEnded: boolean): Promise<ArrayBuffer>;
++    }) => {
++        update(line: Uint8Array, lineBreak: Uint8Array): void;
++        finalize(boundaryEnded: boolean): Promise<ArrayBuffer> | (() => Uint8Array) | null;
++    };
      /**
       * Parses a raw email message
       *
+diff --git a/dist/esm/postal-mime.js b/dist/esm/postal-mime.js
+index 3bf437a165fa4050bf371a2970b4222c313143a9..240b3bc18daee9d5eb9f70dfc61d8a060ecd8880 100644
+--- a/dist/esm/postal-mime.js
++++ b/dist/esm/postal-mime.js
+@@ -309,7 +309,10 @@ export default class PostalMime {
+         if (node.contentId) {
+             attachment.contentId = node.contentId;
+         }
+-        switch (node.contentType.parsed.value) {
++        if (typeof content === 'function') {
++            Object.defineProperty(attachment, 'content', { enumerable: true, get: content });
++        }
++        else switch (node.contentType.parsed.value) {
+             // Special handling for calendar events
+             case 'text/calendar':
+             case 'application/ics': {

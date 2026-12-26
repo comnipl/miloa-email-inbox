@@ -1,7 +1,7 @@
 import { BODY_BYTES, cleanMailText, neutralizeDirectives, SNIPPET_BYTES, truncateUtf8 } from '@inbox/schema';
 import { Parser } from 'htmlparser2';
 
-const OMITTED = '\n\n…（本文省略）';
+const OMITTED = '\n\n… (Message truncated)';
 const blocks = new Set([
   'address', 'article', 'blockquote', 'br', 'div', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'header', 'hr', 'li', 'p', 'pre', 'section', 'td', 'th', 'tr',

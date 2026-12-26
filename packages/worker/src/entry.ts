@@ -5,8 +5,6 @@ import type { Identity, Mail } from './ledger';
 import type { MailPart, ParsedMail } from './parseMail';
 import { applyRules } from './rules';
 
-export type HashedPart = MailPart & { hash: string };
-
 const encoder = new TextEncoder();
 const TEXT_BYTES = 4096;
 /** miloa accepts 256 KiB. The rest is for Import Warnings, which are written after this check. */
@@ -16,16 +14,16 @@ const FILE_LIMIT = 256;
 const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 export const fieldText = (text: string) => truncateUtf8(cleanMailText(text), TEXT_BYTES);
 
-async function hashed(part: MailPart): Promise<HashedPart> {
+export async function hashed({ filename, contentType, bytes }: MailPart) {
   const stream = new crypto.DigestStream('SHA-256');
   const writer = stream.getWriter();
-  await writer.write(encoder.encode(JSON.stringify([part.filename, part.contentType])));
-  await writer.write(part.bytes);
+  await writer.write(encoder.encode(JSON.stringify([filename, contentType])));
+  await writer.write(bytes);
   await writer.close();
-  return { ...part, hash: btoa(String.fromCharCode(...new Uint8Array(await stream.digest))) };
+  return { filename, contentType, bytes, hash: btoa(String.fromCharCode(...new Uint8Array(await stream.digest))) };
 }
 
-export async function draft(
+export function draft(
   parsed: ParsedMail, raw: ArrayBuffer, row: Mail, identity: Identity, config: WorkerConfig, ids: EmailIds,
 ) {
   const warnings = new Set(parsed.warnings);
@@ -54,24 +52,23 @@ export async function draft(
     snippet: parsed.snippet, read: actions.read, starred: actions.star,
   };
   const html = parsed.html
-    ? await hashed({ filename: 'body.html', contentType: 'text/html; charset=utf-8', bytes: encoder.encode(parsed.html) })
+    ? { filename: 'body.html', contentType: 'text/html; charset=utf-8', bytes: encoder.encode(parsed.html) }
     : undefined;
   const lists = {
     references: (parsed.references ?? []).map(text),
     cc: (parsed.cc ?? []).map(text),
     to: (parsed.to ?? []).map(text),
-    inlineAssets: await Promise.all(parsed.inlineAssets.map(async asset =>
-      ({ ...await hashed(asset), contentId: text(asset.contentId) }))),
-    attachments: await Promise.all(parsed.attachments.map(hashed)),
+    inlineAssets: parsed.inlineAssets.map(part => ({ part, contentId: text(part.contentId) })),
+    attachments: parsed.attachments.slice(),
   };
 
-  function fields(id: (part: HashedPart) => string | undefined, rawEml: string | undefined): Email {
+  function fields(id: (part: MailPart) => string | undefined, rawEml: string | undefined): Email {
     return {
       ...email, references: lists.references, cc: lists.cc, to: lists.to, rawEml, htmlBody: html && id(html),
       attachments: lists.attachments.flatMap(part => id(part) ?? []),
-      inlineAssets: lists.inlineAssets.flatMap(part => {
+      inlineAssets: lists.inlineAssets.flatMap(({ part, contentId }) => {
         const file = id(part);
-        return file ? { contentId: part.contentId, file } : [];
+        return file ? { contentId, file } : [];
       }),
     };
   }
@@ -89,24 +86,25 @@ export async function draft(
       omit('Values were omitted to fit the entry size limit.');
     }
   }
-  const files = () => [...html ? [html] : [], ...lists.attachments, ...lists.inlineAssets];
+  const files = () => [...html ? [html] : [], ...lists.attachments, ...lists.inlineAssets.map(asset => asset.part)];
   if (incomplete && !parsed.needsRawEml && files().length === FILE_LIMIT) {
     (lists.inlineAssets.length ? lists.inlineAssets : lists.attachments).pop();
     omit('A file was omitted to make room for the original.');
   }
 
+  const body = prepareEmailBody(parsed.body);
   return {
-    archive: actions.archive, tags, files: files(), incomplete,
-    original: () => hashed({ filename: 'message.eml', contentType: 'message/rfc822', bytes: new Uint8Array(raw) }),
-    create(uploaded: ReadonlyMap<string, string>, rawEml?: string, tagError?: string) {
+    body, archive: actions.archive, tags, files: files(), incomplete,
+    original: { filename: 'message.eml', contentType: 'message/rfc822', bytes: new Uint8Array(raw) },
+    create(uploaded: ReadonlyMap<MailPart, string>, rawEml?: string, tagError?: string) {
       const report = [...tagError ? [`Tags omitted (${tagError}): ${tags.join(', ')}`] : [], ...warnings];
-      const omitted = files().some(part => !uploaded.has(part.hash));
+      const omitted = files().some(part => !uploaded.has(part));
       if (omitted) report.push('Files were omitted by the upload size limit.');
       if ((incomplete || omitted) && !rawEml) report.push('The original was omitted by the upload size limit.');
       return {
-        title, body: prepareEmailBody(parsed.body), tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
+        title, body, tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
         field_values: encodeEmail({
-          ...fields(part => uploaded.get(part.hash), rawEml),
+          ...fields(part => uploaded.get(part), rawEml),
           importWarnings: report.length ? fieldText(report.join('\n')) : undefined,
         }, ids),
       };
