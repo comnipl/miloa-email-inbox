@@ -1,0 +1,18 @@
+{
+  "name": "@inbox/plugin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@comnipl/miloa-plugin-sdk": "0.2.1",
+    "@inbox/schema": "workspace:*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "vite": "8.4.0"
+  }
+}

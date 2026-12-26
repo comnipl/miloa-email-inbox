@@ -1,0 +1,8 @@
+{
+  "manifest_version": 1,
+  "id": "email-inbox",
+  "name": "Email Inbox",
+  "version": "0.1.0",
+  "view": { "name": "Email Inbox" },
+  "permissions": { "api": [] }
+}

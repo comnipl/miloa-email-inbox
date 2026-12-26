@@ -1,0 +1,13 @@
+{
+  "name": "@inbox/schema",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./email-tag.json": "./email-tag.json"
+  },
+  "dependencies": {
+    "@comnipl/miloa-plugin-contract": "0.2.0",
+    "valibot": "1.6.0"
+  }
+}

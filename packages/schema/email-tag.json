@@ -1,0 +1,31 @@
+{
+  "name": "Email",
+  "fields": {
+    "direction": { "name": "Direction", "kind": "enum", "variants": ["Inbound", "Outbound"] },
+    "fromAddress": { "name": "From Address", "kind": "text" },
+    "fromName": { "name": "From Name", "kind": "text" },
+    "to": { "name": "To", "kind": "array", "element": "text" },
+    "cc": { "name": "Cc", "kind": "array", "element": "text" },
+    "account": { "name": "Account", "kind": "text" },
+    "receivedAt": { "name": "Received At", "kind": "date_time", "required": true },
+    "sentAt": { "name": "Sent At", "kind": "date_time" },
+    "read": { "name": "Read", "kind": "boolean" },
+    "starred": { "name": "Starred", "kind": "boolean" },
+    "snippet": { "name": "Snippet", "kind": "text" },
+    "messageId": { "name": "Message ID", "kind": "text" },
+    "importWarnings": { "name": "Import Warnings", "kind": "text" },
+    "inReplyTo": { "name": "In Reply To", "kind": "text" },
+    "references": { "name": "References", "kind": "array", "element": "text" },
+    "threadId": { "name": "Thread ID", "kind": "text" },
+    "htmlBody": { "name": "HTML Body", "kind": "file" },
+    "attachments": { "name": "Attachments", "kind": "array", "element": "file" },
+    "inlineAssets": {
+      "name": "Inline Assets", "kind": "array", "element": "object",
+      "fields": {
+        "contentId": { "name": "Content ID", "kind": "text" },
+        "file": { "name": "File", "kind": "file" }
+      }
+    },
+    "rawEml": { "name": "Raw EML", "kind": "file" }
+  }
+}
