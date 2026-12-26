@@ -222,6 +222,7 @@ test('the saved identity survives changes to account resolution and parsing betw
   vi.mocked(parseMail).mockResolvedValue({ ...mail, messageId: 'different' });
   await run(30_000);
   expect(email()).toMatchObject({ account: 'One', messageId: 'message' });
+  expect(email().importWarnings).toBeUndefined();
   settings.INBOX_CONFIG = { accounts, rules: [] };
   await deliver(mail, 'second');
   expect(fake.entries).toHaveLength(1);
@@ -294,6 +295,13 @@ test.each([400, 413, 'max_size'])('upload refusal %s preserves the original with
   expect(email().attachments).toEqual([]);
   expect(email().importWarnings).toContain('omitted');
   expect(email().rawEml).toBeDefined();
+});
+
+test('an original over the upload limit is reported', async () => {
+  fake.maxSize = 10;
+  await deliver({ ...mail, needsRawEml: true }, 'first');
+  expect(email().rawEml).toBeUndefined();
+  expect(email().importWarnings).toBe('The original was omitted by the upload size limit.');
 });
 
 test.each(['file_missing', 'file_not_ready'])('%s invalidates the corresponding uploaded file', async code => {

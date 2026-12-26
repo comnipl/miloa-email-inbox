@@ -29,7 +29,9 @@ export async function draft(
   parsed: ParsedMail, raw: ArrayBuffer, row: Mail, identity: Identity, config: WorkerConfig, ids: EmailIds,
 ) {
   const warnings = new Set(parsed.warnings);
-  if (!resolveAccount(config.accounts, row.rcpt_to)) warnings.add('No account matched the recipient.');
+  if (identity.account === row.rcpt_to.toLowerCase() && !resolveAccount(config.accounts, row.rcpt_to)) {
+    warnings.add('No account matched the recipient.');
+  }
   let incomplete = parsed.needsRawEml;
   const omit = (warning: string) => {
     incomplete = true;
@@ -99,7 +101,9 @@ export async function draft(
     original: () => hashed({ filename: 'message.eml', contentType: 'message/rfc822', bytes: new Uint8Array(raw) }),
     create(uploaded: ReadonlyMap<string, string>, rawEml?: string, tagError?: string) {
       const report = [...tagError ? [`Tags omitted (${tagError}): ${tags.join(', ')}`] : [], ...warnings];
-      if (files().some(part => !uploaded.has(part.hash))) report.push('Files were omitted by the upload size limit.');
+      const omitted = files().some(part => !uploaded.has(part.hash));
+      if (omitted) report.push('Files were omitted by the upload size limit.');
+      if ((incomplete || omitted) && !rawEml) report.push('The original was omitted by the upload size limit.');
       return {
         title, body: prepareEmailBody(parsed.body), tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
         field_values: encodeEmail({
