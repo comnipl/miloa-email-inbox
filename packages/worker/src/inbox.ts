@@ -57,6 +57,8 @@ export class Inbox extends DurableObject<Env> {
         await this.fail(error instanceof Failure ? error : new Failure('internal', 'retry', errorName(error)), row);
       }
       this.ledger.resetStarts(row.id);
+    } else {
+      this.ledger.gate = undefined;
     }
 
     const retention = config.rawRetentionDays && config.rawRetentionDays * 86_400_000;
@@ -81,15 +83,19 @@ export class Inbox extends DurableObject<Env> {
   private async advance(row: Mail, config: WorkerConfig, ids: EmailIds, api: Miloa) {
     const { id } = row;
     if (row.entry_id) return this.finish(api, id, row.entry_id, !!row.archive);
+    const uncertain = row.create_at !== null;
     if (row.create_at !== null) {
       const until = row.create_at + minute;
       if (Date.now() < until) return this.ledger.defer(id, until);
+    }
+    // Search ignores fields and tags it cannot see, and create drops values of unknown fields.
+    await api.checkSchema();
+    if (uncertain) {
       const entry = await api.search(row, row.received_at);
       if (entry) {
         this.ledger.created(id, entry);
         return this.finish(api, id, entry, !!row.archive);
       }
-      this.ledger.clearCreate(id);
     }
     let raw: ArrayBuffer;
     try {
@@ -135,7 +141,8 @@ export class Inbox extends DurableObject<Env> {
         result = await api.create(payload);
       } catch (error) {
         if (error instanceof Failure && error.refused) {
-          this.ledger.clearCreate(id);
+          // A refusal says nothing about an earlier create whose answer was lost.
+          if (!uncertain) this.ledger.clearCreate(id);
           const permanent = error.kind === 'pause' || error.kind === 'reject';
           if (!tagError && entry.tags.length && permanent && error.status !== 401) {
             tagError = error.code;

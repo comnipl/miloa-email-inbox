@@ -100,6 +100,7 @@ export class Ledger {
       if (duplicate) {
         this.sql.exec("UPDATE mail SET state = 'duplicate', duplicate_of = ?, finished_at = ? WHERE id = ?",
           duplicate.id, Date.now(), row.id);
+        this.gate = undefined;
         return;
       }
       const lookup = (id: string) => this.sql.exec<{ thread_id: string; arrived: number }>(

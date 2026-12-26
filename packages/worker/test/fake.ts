@@ -1,10 +1,9 @@
-import { completeEmailFields, resolveEmailTag, type FieldValues } from '@inbox/schema';
+import { completeEmailFields, resolveEmailTag, type FieldValues, type Tag } from '@inbox/schema';
 
 export const id = (n: number) => String(n).padStart(26, '0');
 let sequence = 0;
-export const ids = resolveEmailTag({
-  id: id(0), kind: 'tag', fields: completeEmailFields([], () => id(++sequence)),
-});
+const emailTag = { id: id(0), kind: 'tag', fields: completeEmailFields([], () => id(++sequence)) } as const;
+export const ids = resolveEmailTag(emailTag);
 
 type Entry = {
   id: string; field_values: FieldValues; tag_ids: string[]; title: string; body: string;
@@ -15,9 +14,10 @@ type Search = {
   filter: { kind: string; conditions: { kind: string; field_id: string; tag_id: string; operator: string; value: unknown }[] };
 };
 
-export type Call = 'get' | 'link' | 'put' | 'create' | 'search' | 'archive' | 'read' | 'warn';
+export type Call = 'get' | 'schema' | 'link' | 'put' | 'create' | 'search' | 'archive' | 'read' | 'warn';
 
 export class Fake {
+  tag: Pick<Tag, 'id' | 'kind' | 'fields'> | undefined = emailTag;
   entries: Entry[] = [];
   files = new Map<string, { filename: string; content_type: string; data?: string }>();
   calls: Call[] = [];
@@ -40,6 +40,7 @@ export class Fake {
     const request = new Request(url, init);
     const path = new URL(url).pathname;
     const call = init.method === 'PUT' ? 'put' : path.endsWith('/upload-links') ? 'link' :
+      path.includes('/tags/') ? 'schema' :
       path.endsWith('/search') ? 'search' : path.endsWith('/entries') ? 'create' :
       request.method === 'GET' ? 'read' : String(init.body).includes('archived') ? 'archive' : 'warn';
     const response = await this.external(call, async () => {
@@ -57,6 +58,7 @@ export class Fake {
           request.headers.get('Miloa-Version') !== '2026-11-18' || !url.startsWith('https://api.test/workspaces/00000000000000000000000001/')) {
         return new Response(null, { status: 401 });
       }
+      if (call === 'schema') return this.tag ? Response.json(this.tag) : new Response(null, { status: 404 });
       if (call === 'link') {
         const file_id = id(100 + this.files.size);
         this.files.set(file_id, await request.json());
@@ -71,7 +73,7 @@ export class Fake {
         const search = await request.json<Search>();
         this.searches.push(search);
         if (this.emptyPage && !search.cursor) return Response.json({ entries: [], next_cursor: 'second' });
-        const entries = this.entries.filter(entry =>
+        const entries = !this.tag ? [] : this.entries.filter(entry =>
           (!entry.deleted || search.include_deleted) && (!entry.archived || search.archived === 'include') &&
           search.filter.kind === 'and' && search.filter.conditions.every(condition => {
             if (condition.kind === 'has_tag') return entry.tag_ids.includes(condition.tag_id);

@@ -1,10 +1,10 @@
-import type { EmailIds, FieldValues } from '@inbox/schema';
+import { resolveEmailTag, type EmailIds, type FieldValues, type Tag } from '@inbox/schema';
 import { fieldText } from './entry';
 import type { Env } from './index';
 import type { Identity } from './ledger';
 import type { MailPart } from './parseMail';
 
-type Stage = 'config' | 'raw' | 'link' | 'put' | 'create' | 'search' | 'archive' | 'cleanup' | 'internal';
+type Stage = 'config' | 'schema' | 'raw' | 'link' | 'put' | 'create' | 'search' | 'archive' | 'cleanup' | 'internal';
 type Kind = 'pause' | 'retry' | 'wait' | 'reject';
 type Problem = {
   error?: string;
@@ -44,7 +44,7 @@ function classify(stage: Stage, response: Response, data: Problem) {
     const until = Number.isFinite(time) ? time :
       typeof data.retry_after === 'number' ? Date.now() + data.retry_after * 1000 : undefined;
     return new Failure(stage, 'wait', safeCode, status,
-      until && Math.min(Math.max(until, Date.now() + 1000), Date.now() + 86_400_000));
+      until === undefined ? undefined : Math.min(Math.max(until, Date.now() + 1000), Date.now() + 86_400_000));
   }
   if (status >= 500 || status === 408 || (stage === 'put' && status === 404)) {
     return new Failure(stage, 'retry', safeCode, status);
@@ -88,6 +88,15 @@ export class Miloa {
     this.headers = {
       Authorization: 'Bearer ' + env.MILOA_TOKEN, 'Miloa-Version': '2026-11-18', 'Content-Type': 'application/json',
     };
+  }
+
+  async checkSchema() {
+    const tag = await request<Tag>('schema', this.base + '/tags/' + this.ids.tagId, { headers: this.headers });
+    try {
+      resolveEmailTag(tag, this.ids);
+    } catch {
+      throw new Failure('schema', 'pause', 'schema_mismatch');
+    }
   }
 
   async upload(part: MailPart) {

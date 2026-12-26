@@ -127,7 +127,7 @@ test('aborting the object on either side of every external operation preserves o
   }
 
   const trace = await scenario();
-  expect(new Set(trace)).toEqual(new Set(['get', 'link', 'put', 'create', 'search', 'archive']));
+  expect(new Set(trace)).toEqual(new Set(['schema', 'get', 'link', 'put', 'create', 'search', 'archive']));
   for (const [index, call] of trace.entries()) {
     for (const side of ['before', 'after'] as const) {
       try {
@@ -153,11 +153,64 @@ function failOnce(call: Call, status: number, body = {}, headers?: HeadersInit) 
   };
 }
 
+test.each(['tag', 'field'])('losing the %s after an unanswered create pauses instead of creating again', async lost => {
+  const tag = fake.tag!;
+  fake.loseResponse = true;
+  await deliver(mail, 'first');
+  fake.tag = lost === 'tag' ? undefined
+    : { ...tag, fields: tag.fields.filter(field => field.field_id !== ids.fields.account) };
+  await run(60_000);
+  expect((await status()).gate?.kind).toBe('pause');
+  fake.tag = tag;
+  await run(900_000);
+  expect(fake.entries).toHaveLength(1);
+  expect((await status()).counts.done).toBe(1);
+});
+
+test('a later refusal keeps an earlier unanswered create in doubt', async () => {
+  fake.loseResponse = true;
+  await deliver(mail, 'first');
+  const [entry] = fake.entries.splice(0);
+  failOnce('create', 403);
+  await run(60_000);
+  expect((await status()).messages[0]?.stage).toBe('search');
+  fake.entries.push(entry!);
+  await run(900_000);
+  expect(fake.entries).toHaveLength(1);
+  expect((await status()).counts.done).toBe(1);
+});
+
+test('a finished pause leaves nothing behind when no import follows it', async () => {
+  settings.INBOX_CONFIG = '{';
+  await deliver(mail, 'first');
+  settings.INBOX_CONFIG = { accounts, rules: [] };
+  await run(900_000);
+  settings.INBOX_CONFIG = '{';
+  await deliver(mail, 'again');
+  expect((await status()).gate?.kind).toBe('pause');
+  settings.INBOX_CONFIG = { accounts, rules: [] };
+  await run(900_000);
+  expect(await status()).toMatchObject({ gate: null, counts: { done: 1, duplicate: 1 } });
+});
+
+test('a pause during cleanup ends without a queued message', async () => {
+  settings.INBOX_CONFIG = { accounts, rules: [], rawRetentionDays: 1 };
+  await deliver(mail, 'first');
+  const config = settings.INBOX_CONFIG;
+  settings.INBOX_CONFIG = '{';
+  await run(86_400_000);
+  expect((await status()).gate?.kind).toBe('pause');
+  settings.INBOX_CONFIG = config;
+  await run(900_000);
+  expect((await status()).gate).toBeNull();
+  expect(await settings.RAW.head('first')).toBeNull();
+});
+
 test('searches for an absent Message-ID before replacing a failed create', async () => {
   failOnce('create', 502);
   await deliver({ ...mail, messageId: undefined }, 'original');
   await run(60_000);
-  expect(fake.calls).toEqual(['create', 'search', 'create']);
+  expect(fake.calls.filter(call => call !== 'schema')).toEqual(['create', 'search', 'create']);
   expect(fake.searches[0]?.filter.conditions.at(-1)).toEqual({ kind: 'is_null', field_id: ids.fields.messageId });
   expect(fake.entries).toHaveLength(1);
 });
@@ -316,7 +369,9 @@ test.each([[408, {}], [400, { error: 'entry_rejected', problem: { code: 'file_no
     expect(email().importWarnings).toBeUndefined();
   });
 
-test.each([['0', 1000], ['999999999', 86_400_000]])('bounds Retry-After %s', async (seconds, wait) => {
+test.each([
+  ['0', 1000], ['999999999', 86_400_000], ['Thu, 01 Jan 1970 00:00:00 GMT', 1000],
+])('bounds Retry-After %s', async (seconds, wait) => {
   failOnce('link', 503, {}, { 'Retry-After': seconds });
   await deliver(rich, 'first');
   const { gate, messages } = await status();
