@@ -1,61 +1,22 @@
 import DOMPurify from 'dompurify';
+import { prepareImages } from './images';
 import { classifyLink, maxHeight } from './protocol';
 import type { InlineImage } from './protocol';
-
-function imageResolver(images: InlineImage[]) {
-  const urls = new Map(images.map(({ contentId, contentType, bytes }) => [
-    contentId, URL.createObjectURL(new Blob([bytes], { type: contentType })),
-  ]));
-  return (value: string) => {
-    const src = value.trim();
-    if (!/^cid:/i.test(src)) return src.replace(/^http:/i, 'https:');
-    try {
-      return urls.get(decodeURIComponent(src.slice(4))) ?? '';
-    } catch {
-      return '';
-    }
-  };
-}
-
-function prepareImages(root: Element, images: InlineImage[]) {
-  const resolve = imageResolver(images);
-  for (const node of root.querySelectorAll('[src], [background], [srcset]')) {
-    for (const name of ['src', 'background']) {
-      const value = node.getAttribute(name);
-      if (!value) continue;
-      const src = resolve(value);
-      if (src) node.setAttribute(name, src);
-      else node.removeAttribute(name);
-    }
-    const set = node.getAttribute('srcset');
-    if (set) {
-      const candidates = set.replace(/(^|,)\s*((?:http:|cid:)[^,\s]*)/gi,
-        (_, separator, url) => separator + resolve(url));
-      node.setAttribute('srcset', candidates);
-    }
-  }
-
-  const rewrite = (css: string) => css.replace(/url\(\s*(['"]?)((?:cid:|http:)[^'")\s]+)\1\s*\)/gi,
-    (_, quote, url) => `url(${quote}${resolve(url)}${quote})`);
-  for (const style of root.querySelectorAll('style')) style.textContent = rewrite(style.textContent);
-  for (const node of root.querySelectorAll('[style]')) node.setAttribute('style', rewrite(node.getAttribute('style')!));
-}
 
 function prepareLinks(root: Element) {
   for (const node of root.querySelectorAll<HTMLElement>('[href]')) {
     const link = classifyLink(node.getAttribute('href')!);
-    node.removeAttribute('href');
-    if (!link || !node.matches('a, area')) continue;
-    node.tabIndex = 0;
-    node.setAttribute('role', 'link');
-    const activate = (event: Event) => {
+    if (!link || !node.matches('a, area')) {
+      node.removeAttribute('href');
+      continue;
+    }
+    node.setAttribute('href', '#');
+    node.addEventListener('click', event => {
       event.preventDefault();
+      event.stopPropagation();
       if (event.isTrusted) parent.postMessage({ type: 'email:link', ...link }, '*');
-    };
-    node.addEventListener('click', activate);
-    node.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && !event.repeat) activate(event);
     });
+    node.addEventListener('auxclick', event => event.preventDefault());
   }
 }
 
@@ -86,32 +47,47 @@ function fitContent() {
   root.style.setProperty('overflow', 'auto', 'important');
 
   let last = 0;
-  new ResizeObserver(() => {
-    const height = Math.max(1, Math.min(maxHeight, Math.ceil(root.getBoundingClientRect().height)));
+  const measure = () => {
+    const scrollbar = window.innerHeight - root.clientHeight;
+    const height = Math.max(1, Math.min(maxHeight, Math.ceil(root.getBoundingClientRect().height) + scrollbar));
     if (height === last) return;
     last = height;
     parent.postMessage({ type: 'email:height', height }, '*');
-  }).observe(root);
+  };
+  measure();
+  new ResizeObserver(measure).observe(root);
+  window.addEventListener('resize', measure);
 }
 
 function render(html: string, images: InlineImage[]) {
-  const clean = DOMPurify.sanitize(html, {
+  const purifier = DOMPurify(window);
+  purifier.addHook('uponSanitizeElement', (node, { tagName }) => {
+    if (tagName !== 'style') return;
+    const css = node.textContent?.trim();
+    if (css?.startsWith('<!--') && css.endsWith('-->')) node.textContent = css.slice(4, -3);
+  });
+  const clean = purifier.sanitize(html, {
     USE_PROFILES: { html: true },
     WHOLE_DOCUMENT: true,
     RETURN_DOM: true,
     ADD_URI_SAFE_ATTR: ['href'],
     FORBID_TAGS: [
       'script', 'iframe', 'object', 'embed', 'link', 'base', 'meta', 'form', 'input', 'button',
-      'select', 'option', 'textarea', 'fieldset', 'datalist', 'output', 'template', 'audio', 'video',
+      'select', 'optgroup', 'option', 'textarea', 'fieldset', 'legend', 'label', 'datalist', 'output',
+      'template', 'audio', 'video', 'track',
     ],
-    FORBID_ATTR: ['ping', 'autofocus', 'tabindex', 'contenteditable', 'accesskey'],
+    FORBID_ATTR: ['ping', 'target', 'download', 'autofocus', 'tabindex', 'contenteditable', 'accesskey'],
   });
   const body = clean?.querySelector('body');
   if (!clean || !body) throw new Error('Missing email body');
   prepareLinks(clean);
   prepareImages(clean, images);
+  for (const name of ['dir', 'lang', 'class', 'style']) {
+    const value = clean.getAttribute(name);
+    if (value !== null) document.documentElement.setAttribute(name, value);
+  }
   const defaults = document.createElement('style');
-  defaults.textContent = 'html {background:white} body {margin:0} :where(a[role=link]) {cursor:pointer;color:blue;text-decoration:underline}';
+  defaults.textContent = 'html {background:white} body {margin:0}';
   document.head.append(defaults, ...clean.querySelectorAll('head style'));
   document.body.replaceWith(body);
   fitContent();

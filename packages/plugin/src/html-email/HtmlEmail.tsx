@@ -11,7 +11,8 @@ interface Props extends EmailContent {
   onStatus?: (status: EmailStatus) => void;
 }
 
-const pluginScript = document.currentScript?.outerHTML;
+const pluginScript = globalThis.document?.documentElement.hasAttribute('data-email')
+  ? undefined : globalThis.document?.currentScript?.outerHTML;
 
 export function HtmlEmail({ html, images, externalImages = true, onLink, onStatus }: Props) {
   const container = useRef<HTMLDivElement>(null);
@@ -41,7 +42,11 @@ export function HtmlEmail({ html, images, externalImages = true, onLink, onStatu
       if (phase === 'waiting') {
         if (data.type !== 'email:ready') return;
         phase = 'sent';
-        source.postMessage({ type: 'email:render', html, images: selectImages(images) }, '*');
+        try {
+          source.postMessage({ type: 'email:render', html, images: selectImages(images) }, '*');
+        } catch {
+          fail();
+        }
       } else if (data.type === 'email:height' && Number.isSafeInteger(data.height) && data.height > 0) {
         frame.style.height = Math.min(data.height, maxHeight) + 'px';
         if (phase === 'sent') {
