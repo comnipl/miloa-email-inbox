@@ -65,7 +65,7 @@ function Card({ client, mail, actions, external, initial, shortcut }: Pick<Reade
     {details && <div className="addresses">
       <div>From: {email.fromAddress || name}</div><div>To: {email.to?.join(', ')}</div>
       {!!email.cc?.length && <div>Cc: {email.cc.join(', ')}</div>}
-      <div>Received: {new Date(email.receivedAt).toLocaleString('en-US')}</div>
+      <div>Received: {new Date(email.receivedAt).toLocaleString('en-US', { hourCycle: 'h23' })}</div>
     </div>}
     {email.importWarnings && <div className="banner">
       <Icon name="alert" /><span className="grow"><b>Only part of this email was imported</b>

@@ -61,7 +61,7 @@ export function dateLabel(timestamp: string, detail = false) {
   const date = new Date(timestamp);
   const now = new Date();
   if (date.toDateString() === now.toDateString()) {
-    return (detail ? 'Today, ' : '') + date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return (detail ? 'Today, ' : '') + date.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   }
   now.setDate(now.getDate() - 1);
   if (date.toDateString() === now.toDateString()) return 'Yesterday';

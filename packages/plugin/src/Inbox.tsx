@@ -190,10 +190,6 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
           <span className="grow" />
           <Tool label="Search" icon="search" action={openSearch} />
           <Tool label="Filter emails" icon="filter" action={openSearch} />
-          <div className="segmented">
-            <Tool label="Threads" icon="threads" active={query.mode === 'threads'} action={() => set({ mode: 'threads' })} />
-            <Tool label="Messages" icon="mail" active={query.mode === 'messages'} action={() => set({ mode: 'messages' })} />
-          </div>
         </div>}
       {(!search || bulk) && <div className="accounts">
         <button aria-pressed={!query.account} onClick={() => set({ account: undefined })}>All accounts</button>

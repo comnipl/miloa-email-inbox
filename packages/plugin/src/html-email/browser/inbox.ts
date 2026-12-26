@@ -6,7 +6,7 @@ import { ids, message, tag, TestHost } from '../../data/testHost';
 import { openPlugin } from './host';
 import manifest from '../../../manifest.json' with { type: 'json' };
 
-async function inbox(t: TestContext, host: TestHost, engine: BrowserType = chromium) {
+async function inbox(t: TestContext, host: TestHost, engine: BrowserType = chromium, config?: object) {
   const browser = await engine.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -38,7 +38,7 @@ async function inbox(t: TestContext, host: TestHost, engine: BrowserType = chrom
     }
   });
   const { outer, requests } = await openPlugin(page, 'dist/email-inbox.miloaplugin', true,
-    { granted_permissions: manifest.permissions });
+    { granted_permissions: manifest.permissions, config });
   return { outer, requests, page, reads, release, link };
 }
 
@@ -98,7 +98,7 @@ await test('only opened HTML is rendered and only readable messages are marked r
   assert.deepEqual(host.writes, ['2']);
   await outer.getByText('Show plain text').click();
   assert.equal(await outer.locator('.plain').textContent(), 'See https://example.test/my-order?id=1.');
-  await outer.getByRole('button', { name: 'https://example.test/my-order?id=1', exact: true }).click();
+  await outer.getByRole('link', { name: 'https://example.test/my-order?id=1', exact: true }).click();
   assert.equal(await link, 'https://example.test/my-order?id=1');
   await outer.locator('.folder small').getByText('2').waitFor();
   assert.deepEqual(host.writes, ['2', '3']);
@@ -108,7 +108,6 @@ await test('keyboard actions follow the open row after selection and keep its po
   const host = new TestHost(Array.from({ length: 8 }, (_, i) => message(i + 1, { read: true })));
   const { outer, page } = await inbox(t, host);
   await outer.getByText('Subject 4').click();
-  await outer.getByRole('button', { name: 'Threads' }).click();
   await outer.getByRole('checkbox').first().click();
   await outer.getByRole('button', { name: 'End selection' }).click();
   await page.keyboard.press('e');
@@ -131,9 +130,8 @@ await test('a filtered-out message stays live and a workspace denial has a speci
     await update(id, patch);
     if (host.writes.length === 2) saved();
   };
-  const { outer, page } = await inbox(t, host);
+  const { outer, page } = await inbox(t, host, chromium, { mode: 'messages' });
   const button = (name: string) => outer.getByRole('button', { name, exact: true });
-  await button('Messages').click();
   await button('Mailbox').click();
   await button('Starred').click();
   await outer.getByText('Subject 1').click();

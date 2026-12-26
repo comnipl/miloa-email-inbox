@@ -8,9 +8,9 @@
   --text: #3f3f46;
   --muted: #71717a;
   --edge: #e4e4e7;
-  --line: #0000000f;
-  --hover: #0000000a;
-  --selected: #f4f4f5;
+  --line: #0000001a;
+  --hover: #0000000d;
+  --selected: #e4e4e7;
   --surface: white;
   --menu: white;
   --control: #e8e8e9;
@@ -38,10 +38,10 @@
   --text: #d4d4d8;
   --muted: #a1a1aa;
   --edge: #333338;
-  --line: #ffffff0f;
-  --hover: #ffffff0a;
-  --selected: #19191c;
-  --surface: #151517;
+  --line: #ffffff24;
+  --hover: #ffffff12;
+  --selected: #2a2a2f;
+  --surface: #1a1a1d;
   --menu: #232326;
   --control: #202022;
   --pressed: #3f3f46;
@@ -206,9 +206,9 @@ input[type=checkbox] { margin: 0; accent-color: var(--ink); }
 .card header > small { margin: 0 12px; }
 .addresses { margin: 12px 0 0 44px; }
 .plain { margin: 16px 0 0 44px; white-space: pre-wrap; color: var(--text); }
-.link { display: inline; color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
-.card:has(.html-body) { background: white; }
-.html-body { margin: 36px 24px; }
+.link { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
+.card:has(.html-body) { background: white; padding: 20px; }
+.html-body { margin: 36px 28px 40px; }
 .card .status { padding: 44px 0 24px; }
 .banner { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding: 10px 12px; border-radius: 8px;
   color: var(--warning); background: var(--warning-bg); border: 1px solid var(--warning-line); }
@@ -247,11 +247,12 @@ dialog button { height: 36px; padding: 0 12px; font-weight: 500; border-radius: 
   .reader .toolbar { padding: 0 11px; gap: clamp(1px, calc(10vw - 29px), 10px); }
   .back { display: inline-flex; margin-right: auto; }
   .conversation { padding: 20px 11px; }
-  .html-body { margin: 24px 0; }
+  .html-body { margin: 28px 4px; }
   .plain, .addresses { margin-left: 0; }
   .card header > small { margin: 0 6px; font-size: 11px; }
   .card header .tool { width: 26px; }
   .card { padding: 11px; }
+  .card:has(.html-body) { padding: 14px; }
   .identity .line b { max-width: 100%; }
 }
 @media (width < 360px) {
