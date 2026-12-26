@@ -10,31 +10,39 @@ function mailbox(value: string) {
   return /^[^@*<>,;\s]+@[^@*<>,;\s]+$/.test(address) ? address.toLowerCase() : undefined;
 }
 
-function originalRecipient(headers: Header[], recipient: string) {
-  const envelope = recipient.trim().toLowerCase();
-  let original: string | undefined;
+// Gmail renames an earlier hop's X-Forwarded-For to X-X-Forwarded-For when it forwards the message again.
+const forwardedFor = /^(?:x-)+forwarded-for$/;
+
+function forwardingSources(headers: Header[], recipient: string) {
+  const sources: string[] = [];
+  let destination = recipient.trim().toLowerCase();
   for (let i = 0; i < headers.length; i++) {
     const header = headers[i]!;
-    if (header.key === 'x-forwarded-for') break;
+    if (forwardedFor.test(header.key)) break;
     if (header.key !== 'x-forwarded-to') continue;
-    const destination = original ?? envelope;
     if (mailbox(header.value.trim()) !== destination) break;
     const record = headers[++i];
-    if (record?.key !== 'x-forwarded-for') break;
+    if (!record || !forwardedFor.test(record.key)) break;
     const parts = record.value.trim().split(/[ \t]+/, 3);
     if (parts.length !== 2 || mailbox(parts[1]!) !== destination) break;
     const source = mailbox(parts[0]!);
     if (!source) break;
-    original = source;
+    sources.push(source);
+    destination = source;
   }
-  return original;
+  return sources;
 }
 
 export function deliveryAccount(config: WorkerConfig, recipient: string, headers: Header[]) {
   if (receivesForwards(config, recipient)) {
-    const original = originalRecipient(headers, recipient);
-    const match = original && resolveAccount(config.accounts, original);
-    if (match) return match;
+    // Someone else's forwarder can precede the user's own address, and a bare * would claim it.
+    const accounts = config.accounts.map(account => ({
+      ...account, recipients: account.recipients.filter(pattern => pattern !== '*'),
+    }));
+    for (const source of forwardingSources(headers, recipient).reverse()) {
+      const match = resolveAccount(accounts, source);
+      if (match) return match;
+    }
   }
   return resolveAccount(config.accounts, recipient);
 }

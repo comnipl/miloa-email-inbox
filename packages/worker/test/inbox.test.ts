@@ -593,7 +593,7 @@ const forwarding = {
   rules: [{ all: [{ field: 'account', op: 'equals', value: 'Contact' }], actions: [{ type: 'star' }] }],
 };
 const outer = 'X-Forwarded-To: Inbox@Example.com\r\nX-Forwarded-For: me@gmail.example inbox@example.com\r\n';
-const inner = 'X-Forwarded-To: me@gmail.example\r\nX-Forwarded-For: <Contact@example.com>\r\n <me@gmail.example>\r\n';
+const inner = 'X-Forwarded-To: me@gmail.example\r\nX-X-Forwarded-For: <Contact@example.com>\r\n <me@gmail.example>\r\n';
 const trace = outer + 'Received: by mx.example.com\r\n' + inner;
 const original = 'From: sender@example.org\r\nMessage-ID: <A@example.org>\r\nDate: 12 Mar 2025 10:00:00 +0000\r\n\r\nHello';
 
@@ -652,6 +652,8 @@ test('a forwarded parent keeps its account and thread through reimport and a dir
 
 test.each([
   ['one hop', relay, outer, 'Mailbox'],
+  ['an inner record that kept its name', relay, trace.replace('X-X-', 'X-'), 'Contact'],
+  ['renamed orphan record', relay, outer + 'X-X-Forwarded-For: contact@example.com me@gmail.example\r\n' + inner, 'Mailbox'],
   ['unrelated direct mail', mailbox, inner, 'Mailbox'],
   ['no trace', relay, 'To: contact@example.com\r\nCc: me@gmail.example\r\n', 'Relay'],
   ['wrong outer destination', relay, inner + trace, 'Relay'],
@@ -660,7 +662,8 @@ test.each([
   ['missing pair', relay, 'X-Forwarded-To: inbox@example.com\r\n' + trace, 'Relay'],
   ['multiple sources', relay, outer.replace('me@', 'contact@example.com me@') + trace, 'Relay'],
   ['orphan record', relay, 'X-Forwarded-For: me@gmail.example inbox@example.com\r\n' + trace, 'Relay'],
-  ['unknown source', relay, trace.replace('Contact@', 'Other@'), 'Relay'],
+  ['unknown source', relay, trace.replace('Contact@', 'Other@'), 'Mailbox'],
+  ['a forwarder before the original recipient', relay, trace + 'X-Forwarded-To: contact@example.com\r\nX-X-Forwarded-For: friend@example.net contact@example.com\r\n', 'Contact'],
   ['plus address', relay, trace.replace('Contact@', 'contact+news@'), 'Contact'],
 ])('resolves a delivery with %s', async (_, to, headers, expected) => {
   vi.mocked(parseMail).mockImplementation(parseReal);
@@ -668,6 +671,16 @@ test.each([
   await receive('mail', to, headers + original);
   await run();
   expect(email().account).toBe(expected);
+});
+
+test('a catch-all account does not claim an unknown forwarder', async () => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  settings.INBOX_CONFIG = {
+    ...forwarding, accounts: [...forwarding.accounts, { name: 'Other', address: 'other@example.com', recipients: ['*'] }],
+  };
+  await receive('mail', relay, trace.replace('Contact@', 'Friend@') + original);
+  await run();
+  expect(email().account).toBe('Mailbox');
 });
 
 test('without forwarding recipients even an intact trace uses the envelope', async () => {
