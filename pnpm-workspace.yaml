@@ -3,3 +3,5 @@ packages:
 allowBuilds:
   esbuild: true
   workerd: false
+patchedDependencies:
+  postal-mime@4.3.0: packages/worker/patches/postal-mime@4.3.0.patch

@@ -1,0 +1,24 @@
+diff --git a/dist/cjs/decode-strings.js b/dist/cjs/decode-strings.js
+index 40c59f60c85570578ec39347f401ddea87e6c3e3..ad8d187ebaf94ff8184539010a26ec9df7d54370 100644
+--- a/dist/cjs/decode-strings.js
++++ b/dist/cjs/decode-strings.js
+@@ -81,6 +81,7 @@ const charsetAliases = new Map([
+     // cp50222 uses) decode to replacement characters, but the Japanese text around them
+     // still comes out right.
+     ['iso2022jp', 'iso-2022-jp'],
++    ['iso2022jpms', 'iso-2022-jp'],
+     ['iso2022jp1', 'iso-2022-jp'],
+     ['iso2022jp2', 'iso-2022-jp'],
+     ['junet', 'iso-2022-jp'],
+diff --git a/dist/esm/decode-strings.js b/dist/esm/decode-strings.js
+index 7108f8d81519aca5639d2e9e2ee4774aab28c0cc..264d17e846f8d1d1ff4dbc588801d46fea20eae5 100644
+--- a/dist/esm/decode-strings.js
++++ b/dist/esm/decode-strings.js
+@@ -63,6 +63,7 @@ const charsetAliases = new Map([
+     // cp50222 uses) decode to replacement characters, but the Japanese text around them
+     // still comes out right.
+     ['iso2022jp', 'iso-2022-jp'],
++    ['iso2022jpms', 'iso-2022-jp'],
+     ['iso2022jp1', 'iso-2022-jp'],
+     ['iso2022jp2', 'iso-2022-jp'],
+     ['junet', 'iso-2022-jp'],

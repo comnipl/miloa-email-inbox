@@ -1,0 +1,180 @@
+import { expect, test } from 'vitest';
+import { parseMail } from './parseMail';
+
+const encoder = new TextEncoder();
+const bytes = (text: string) => encoder.encode(text).buffer;
+
+function multipart(kind: string, boundary: string, ...parts: string[]) {
+  return [
+    `Content-Type: multipart/${kind}; boundary="${boundary}"`,
+    '', ...parts.map(part => `--${boundary}\r\n${part}`), `--${boundary}--`,
+  ].join('\r\n');
+}
+
+function file(id: string, type = 'image/png', disposition = 'inline') {
+  return [
+    `Content-Type: ${type}`, `Content-ID: <${id}>`, `Content-Disposition: ${disposition}; filename="${id}"`,
+    'Content-Transfer-Encoding: base64', '', 'AP+A',
+  ].join('\r\n');
+}
+
+const html = '<p>HTML &amp; text</p><img src="CID:Logo%40test"><img src="cid:document">cid:unused';
+const related = multipart('related', 'pictures', 'Content-Type: text/html\r\n\r\n' + html,
+  file('Logo@test', 'image/png', 'attachment'), file('unused'), file('document', 'application/pdf'));
+
+test('uses the plain alternative and retains HTML, named addresses, dates and case-sensitive IDs', async () => {
+  const mail = await parseMail(bytes([
+    'Subject: =?UTF-8?B?5pel5pys?=', ' =?UTF-8?B?6Kqe?=',
+    'From: Sender <Sender@example.test>',
+    'To: Group: a@example.test, b@example.test;, C <c@example.test>',
+    'Cc: D <d@example.test>',
+    'Date: Wed, 01 Jan 2025 12:34:56 +0900',
+    'Message-ID: <A@Example.test>',
+    'In-Reply-To: <B@Example.test>',
+    'References: <First@example.test>', ' <B@Example.test>',
+    multipart('alternative', 'body', 'Content-Type: text/plain\r\n\r\nPlain', related),
+  ].join('\r\n')));
+  expect(mail).toMatchObject({
+    subject: '日本語', fromName: 'Sender', fromAddress: 'Sender@example.test',
+    to: ['a@example.test', 'b@example.test', 'c@example.test'], cc: ['d@example.test'],
+    sentAt: '2025-01-01T03:34:56.000Z', messageId: 'A@Example.test',
+    inReplyTo: 'B@Example.test', references: ['First@example.test', 'B@Example.test'],
+    body: 'Plain', snippet: 'Plain', html, needsRawEml: false, warnings: [],
+  });
+  expect(mail.inlineAssets).toEqual([{
+    filename: 'Logo@test', contentType: 'image/png', contentId: 'Logo@test', bytes: new Uint8Array([0, 255, 128]),
+  }]);
+  expect(mail.attachments.map(part => part.filename)).toEqual(['unused', 'document']);
+});
+
+test('keeps a nested email as an EML attachment with its own headers and body', async () => {
+  const inner = 'Subject: inner\r\n\r\nNested body';
+  const mail = await parseMail(bytes('Subject: outer\r\n' + multipart('mixed', 'parts',
+    'Content-Type: text/plain\r\n\r\nOuter body', 'Content-Type: message/rfc822\r\n\r\n' + inner)));
+  expect(mail.subject).toBe('outer');
+  expect(mail.body).toBe('Outer body');
+  expect(mail.attachments).toEqual([{
+    contentType: 'message/rfc822', filename: 'message.eml', bytes: encoder.encode(inner),
+  }]);
+});
+
+test('extracts readable text from HTML when plain is effectively empty', async () => {
+  const content = '<head><title>Skip</title><style>img{background:url(cid:style)}</style></head>' +
+    '<p>A &amp; <b>B</b><br>C</p><script>hidden</script><blockquote>quoted</blockquote>' +
+    '<img srcset="cid:first 1x, cid:second 2x"><!-- <img src="cid:comment"> --><img src="cid:%zz">';
+  const mail = await parseMail(bytes(multipart('mixed', 'outer',
+    multipart('alternative', 'alt', 'Content-Type: text/plain\r\n\r\n \t\u200b',
+      'Content-Type: text/html\r\n\r\n' + content),
+    file('comment'), file('first'), file('second'), file('style'))));
+  expect(mail.html).toBe(content);
+  expect(mail.body).toBe('A & B\nC\n\\> quoted');
+  expect(mail.snippet).toBe('A & B C');
+  expect(mail.inlineAssets.map(part => part.contentId)).toEqual(['first', 'second', 'style']);
+  expect(mail.attachments.map(part => part.filename)).toEqual(['comment']);
+});
+
+test('decodes RFC 2231 continuations and retains extensions within 255 code points', async () => {
+  const mail = await parseMail(bytes(multipart('mixed', 'parts',
+    "Content-Disposition: attachment; filename*0*=UTF-8''%E6%97%A5;\r\n filename*1*=%E6%9C%AC.txt\r\n\r\na",
+    file('😀'.repeat(260) + '.bin'))));
+  expect(mail.attachments.map(part => part.filename)).toEqual(['日本.txt', '😀'.repeat(251) + '.bin']);
+});
+
+test('generates a stable ID from the original and omits an invalid sentAt', async () => {
+  const input = 'Date: unknown\r\nFrom: sender@example.test\r\nSubject:   \r\n\r\nText';
+  const mail = await parseMail(bytes(input));
+  expect(mail.subject).toBe('(No Subject)');
+  expect(mail.sentAt).toBeUndefined();
+  expect(mail.warnings).toEqual(['Invalid Date header.']);
+  expect(mail.needsRawEml).toBe(false);
+  expect(mail.messageId).toMatch(/^[a-f0-9]{64}@generated\.invalid$/);
+  expect((await parseMail(bytes(input))).messageId).toBe(mail.messageId);
+  expect((await parseMail(bytes(input + '!'))).messageId).not.toBe(mail.messageId);
+});
+
+test('keeps quotes and signatures in escaped Markdown, excludes both from the snippet', async () => {
+  const input = [
+    'Subject: example', '', '# *Title*', '> old', 'Reply', '-- ', 'signature',
+    '::file[name]{#id}', ':entry{#id}', '[link](url)', '$math$',
+  ].join('\r\n');
+  const mail = await parseMail(bytes(input));
+  expect(mail.body).toBe([
+    '\\# \\*Title\\*', '\\> old', 'Reply', '\\-\\- ', 'signature',
+    '::\u200bfile\\[name\\]\\{\\#id\\}', ':\u200bentry\\{\\#id\\}', '\\[link\\]\\(url\\)', '\\$math\\$',
+  ].join('\n'));
+  expect(mail.snippet).toBe('# *Title* Reply');
+});
+
+test('limits UTF-8 after escaping and only marks omitted content', async () => {
+  const header = 'Subject: test\n\n';
+  const exact = (await parseMail(bytes(header + '*'.repeat(32768)))).body;
+  expect(exact).toBe('\\*'.repeat(32768));
+  const mail = await parseMail(bytes(header + '日'.repeat(30000)));
+  expect(mail.snippet).toBe('日'.repeat(341));
+  expect(encoder.encode(mail.body).length).toBeLessThanOrEqual(65536);
+  expect(mail.body).toMatch(/^日{21837,21845}\n\n…（本文省略）$/);
+});
+
+test('retains HTML and attachments before referenced images, counting the original in the limit', async () => {
+  const files = Array.from({ length: 260 }, (_, i) => file(String(i)));
+  const mail = await parseMail(bytes(multipart('mixed', 'outer', related, ...files)));
+  expect(mail.html).toBe(html);
+  expect(mail.attachments).toHaveLength(254);
+  expect(mail.attachments.at(-1)?.filename).toBe('251');
+  expect(mail.inlineAssets).toEqual([]);
+  expect(mail.needsRawEml).toBe(true);
+  expect(mail.warnings).toEqual(['File limit of 256 reached. Omitted 9.']);
+});
+
+test('allows 256 files when no original was requested', async () => {
+  const raw = bytes(multipart('mixed', 'outer', ...Array.from({ length: 256 }, (_, i) => file(String(i)))));
+  const mail = await parseMail(raw);
+  expect(mail.attachments).toHaveLength(256);
+  expect(mail.needsRawEml).toBe(false);
+  const withRaw = await parseMail(raw, { includeRawEml: true });
+  expect(withRaw.attachments).toHaveLength(255);
+  expect(withRaw.needsRawEml).toBe(true);
+});
+
+test('imports only headers of a 25 MiB email without changing the original', async () => {
+  const raw = new Uint8Array(25 * 1024 * 1024).fill(65);
+  encoder.encodeInto('Subject: Large\r\nFrom: sender@example.test\r\nMessage-ID: <Big>\r\n\r\nSubject: body\r\n', raw);
+  const mail = await parseMail(raw.buffer);
+  expect(mail).toMatchObject({
+    subject: 'Large', fromAddress: 'sender@example.test', messageId: 'Big', body: '', snippet: '',
+    needsRawEml: true, attachments: [], inlineAssets: [],
+  });
+  expect(mail.html).toBeUndefined();
+  expect(mail.warnings).toHaveLength(1);
+  expect(raw.at(-1)).toBe(65);
+});
+
+test.each([
+  'Content-Type: multipart/mixed\r\n\r\nbroken',
+  'Content-Type: multipart/mixed; boundary=missing\r\n\r\nno parts',
+  multipart('mixed', 'parts', 'X-Large: ' + 'a'.repeat(2 * 1024 * 1024) + '\r\n\r\ntext'),
+])('recovers headers when MIME content cannot be read %#', async content => {
+  const mail = await parseMail(bytes('Subject: recovered\nMessage-ID: <Id>\n' + content));
+  expect(mail).toMatchObject({
+    subject: 'recovered', messageId: 'Id', body: '', snippet: '', needsRawEml: true, attachments: [], inlineAssets: [],
+  });
+  expect(mail.warnings).toHaveLength(1);
+});
+
+test('keeps HTML intact and finds references beyond the text limit', async () => {
+  const content = '<p>' + 'a'.repeat(70000) + '</p><img src="cid:last">';
+  const mail = await parseMail(bytes(multipart('related', 'r',
+    'Content-Type: text/html\r\n\r\n' + content, file('last'))));
+  expect(mail.html).toBe(content);
+  expect(mail.inlineAssets[0]?.contentId).toBe('last');
+  expect(mail.body.endsWith('…（本文省略）')).toBe(true);
+  expect(encoder.encode(mail.body).length).toBe(65536);
+  expect(mail.snippet).toBe('a'.repeat(1024));
+});
+
+test('retains a recoverable original even when there are no usable headers', async () => {
+  const mail = await parseMail(bytes('broken'));
+  expect(mail).toMatchObject({ subject: '(No Subject)', body: '', needsRawEml: true });
+  expect(mail.messageId).toMatch(/@generated\.invalid$/);
+  expect(mail.warnings).toHaveLength(1);
+});
