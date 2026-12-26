@@ -6,10 +6,11 @@ interface SetupOptions {
   token: string;
   baseUrl?: string;
   tagId?: string;
+  savedIds?: EmailIds;
 }
 
 export async function setupTag({
-  workspaceId, token, baseUrl = 'https://api.miloa.io', tagId,
+  workspaceId, token, baseUrl = 'https://api.miloa.io', savedIds, tagId = savedIds?.tagId,
 }: SetupOptions): Promise<EmailIds> {
   const url = new URL(`/workspaces/${encodeURIComponent(workspaceId)}/tags`, baseUrl);
   async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -27,11 +28,13 @@ export async function setupTag({
     return response.json();
   }
 
+  if (savedIds && savedIds.tagId !== tagId) throw new Error('MILOA_TAG_ID conflicts with saved IDs');
   const tags = await request<Tag[]>('GET', '');
   const matches = tags.filter(tag => tagId ? tag.id === tagId : tag.name === emailTag.name);
   if (matches.length > 1) throw new Error('Multiple Email tags found. Specify MILOA_TAG_ID.');
   const current = matches[0];
   if (!current && tagId) throw new Error('MILOA_TAG_ID not found');
+  if (current && savedIds) return resolveEmailTag(current, savedIds);
   const fields = completeEmailFields(current?.fields ?? [], () => ulid().toLowerCase());
   if (!current) {
     return resolveEmailTag(await request<Tag>('POST', '', { name: emailTag.name, fields }));

@@ -1,17 +1,31 @@
 import type { FieldConfiguration, FieldDefinition, Tag } from '@comnipl/miloa-plugin-contract';
+import * as v from 'valibot';
+import { miloaId } from './id';
 import emailTag from '../email-tag.json';
 
 export type { FieldDefinition, FieldValues, Tag } from '@comnipl/miloa-plugin-contract';
 export { emailTag };
 
-export type Direction = 'Inbound' | 'Outbound';
 export type EmailField = keyof typeof emailTag.fields;
 
-export interface EmailIds {
-  tagId: string;
-  fields: Record<EmailField, string>;
-  direction: Record<Direction, string>;
-  inlineAssets: { contentId: string; file: string };
+const emailIds = v.pipe(
+  v.strictObject({
+    tagId: miloaId,
+    fields: v.strictObject(v.entriesFromList(Object.keys(emailTag.fields) as EmailField[], miloaId)),
+    direction: v.strictObject({ Inbound: miloaId, Outbound: miloaId }),
+    inlineAssets: v.strictObject({ contentId: miloaId, file: miloaId }),
+  }),
+  v.check(ids => {
+    const fields = [...Object.values(ids.fields), ...Object.values(ids.inlineAssets)];
+    return new Set(fields).size === fields.length && ids.direction.Inbound !== ids.direction.Outbound;
+  }, 'Duplicate field or variant ID'),
+);
+
+export type EmailIds = v.InferOutput<typeof emailIds>;
+export type Direction = keyof EmailIds['direction'];
+
+export function parseEmailIds(input: unknown): EmailIds {
+  return v.parse(emailIds, input);
 }
 
 type Template = {
@@ -82,11 +96,15 @@ export function completeEmailFields(existing: readonly FieldDefinition[], newId:
   return completeFields(emailTag.fields, existing, newId);
 }
 
-function resolveFields<T extends Record<string, Template>>(specs: T, fields: readonly FieldDefinition[]) {
+function resolveFields<T extends Record<string, Template>>(
+  specs: T,
+  fields: readonly FieldDefinition[],
+  saved?: Record<keyof T, string>,
+) {
   const ids = {} as Record<keyof T, string>;
   for (const key in specs) {
     const spec = specs[key]!;
-    const matches = fields.filter(field => field.name === spec.name);
+    const matches = fields.filter(field => saved ? field.field_id === saved[key] : field.name === spec.name);
     const field = matches[0];
     if (!field || matches.length !== 1) throw new Error(`Missing or ambiguous field: ${spec.name}`);
     const config = field.configuration;
@@ -99,9 +117,13 @@ function resolveFields<T extends Record<string, Template>>(specs: T, fields: rea
   return ids;
 }
 
-export function resolveEmailTag(tag: Pick<Tag, 'id' | 'kind' | 'fields' | 'computed'>): EmailIds {
+export function resolveEmailTag(
+  tag: Pick<Tag, 'id' | 'kind' | 'fields' | 'computed'>,
+  saved?: EmailIds,
+): EmailIds {
+  if (saved && saved.tagId !== tag.id) throw new Error('Saved IDs belong to a different tag');
   if (tag.kind !== 'tag') throw new Error('Email must be a tag');
-  const fields = resolveFields(emailTag.fields, tag.fields);
+  const fields = resolveFields(emailTag.fields, tag.fields, saved?.fields);
   for (const id of Object.values(fields)) {
     if (tag.computed?.[id]) throw new Error(`Cannot write computed Email field: ${id}`);
   }
@@ -111,7 +133,8 @@ export function resolveEmailTag(tag: Pick<Tag, 'id' | 'kind' | 'fields' | 'compu
     throw new Error('Invalid Email schema');
   }
   const variantId = (label: Direction) => {
-    const variants = direction.variants.filter(variant => variant.label === label);
+    const variants = direction.variants.filter(variant =>
+      saved ? variant.variant_id === saved.direction[label] : variant.label === label);
     if (variants.length !== 1 || !variants[0]) throw new Error(`Missing or ambiguous Direction: ${label}`);
     return variants[0].variant_id;
   };
@@ -119,6 +142,6 @@ export function resolveEmailTag(tag: Pick<Tag, 'id' | 'kind' | 'fields' | 'compu
     tagId: tag.id,
     fields,
     direction: { Inbound: variantId('Inbound'), Outbound: variantId('Outbound') },
-    inlineAssets: resolveFields(emailTag.fields.inlineAssets.fields, assets.element.fields),
+    inlineAssets: resolveFields(emailTag.fields.inlineAssets.fields, assets.element.fields, saved?.inlineAssets),
   };
 }

@@ -1,4 +1,4 @@
-import { completeEmailFields, type FieldDefinition } from '@inbox/schema';
+import { completeEmailFields, parseEmailIds, resolveEmailTag, type FieldDefinition } from '@inbox/schema';
 import { afterEach, expect, test, vi } from 'vitest';
 import { setupTag } from './setup';
 
@@ -83,4 +83,34 @@ test('surfaces a stale revision without overwriting concurrent edits', async () 
   vi.stubGlobal('fetch', api);
   await expect(setupTag(options)).rejects.toThrow('PATCH tags failed (HTTP 409)');
   expect(api).toHaveBeenCalledTimes(2);
+});
+
+function mappedTag() {
+  let id = 0;
+  const fields = completeEmailFields([], () => String(++id).padStart(26, '0'));
+  const current = { ...tag, id: '01k9t4m6n8p0q2r4s6v8w0x2yc', kind: 'tag' as const, fields };
+  return { current, ids: resolveEmailTag(current) };
+}
+
+test('uses saved IDs after tag, field, variant and inline asset renames without a write', async () => {
+  const { current, ids } = mappedTag();
+  const renamed = JSON.parse(JSON.stringify(current, (key, value) =>
+    key === 'name' || key === 'label' ? 'new ' + value : value));
+  const api = vi.fn().mockResolvedValue(Response.json([renamed, tag]));
+  vi.stubGlobal('fetch', api);
+  const savedIds = parseEmailIds(JSON.parse(JSON.stringify(ids)));
+  expect(await setupTag({ ...options, savedIds })).toEqual(ids);
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(api).toHaveBeenCalledWith(url, expect.objectContaining({ method: 'GET' }));
+});
+
+test('rejects missing, malformed or duplicate IDs and stops on stale saved IDs', async () => {
+  const { current, ids } = mappedTag();
+  for (const read of [undefined, 'invalid', ids.fields.starred]) {
+    expect(() => parseEmailIds({ ...ids, fields: { ...ids.fields, read } })).toThrow();
+  }
+  const api = vi.fn().mockResolvedValue(Response.json([{ ...current, fields: current.fields.slice(1) }]));
+  vi.stubGlobal('fetch', api);
+  await expect(setupTag({ ...options, savedIds: ids })).rejects.toThrow('Direction');
+  expect(api).toHaveBeenCalledTimes(1);
 });

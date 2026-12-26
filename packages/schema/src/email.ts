@@ -1,7 +1,8 @@
 import type { FieldValue, FieldValues } from '@comnipl/miloa-plugin-contract';
 import * as v from 'valibot';
 import { emailTag, type EmailField, type EmailIds } from './tag';
-import { SNIPPET_BYTES, truncateUtf8 } from './text';
+import { miloaId } from './id';
+import { cleanMailText, SNIPPET_BYTES, truncateUtf8 } from './text';
 
 const timestamp = v.pipe(
   v.string(),
@@ -11,9 +12,9 @@ const timestamp = v.pipe(
     return Number.isFinite(date.getTime()) && date.toISOString() === value;
   }, 'Expected a UTC timestamp with milliseconds'),
 );
-const fileId = v.pipe(v.string(), v.regex(/^[0-7][0-9a-hjkmnp-tv-z]{25}$/));
-const text = v.optional(v.string());
-const texts = v.optional(v.array(v.string()));
+const mailText = v.pipe(v.string(), v.transform(cleanMailText));
+const text = v.optional(mailText);
+const texts = v.optional(v.array(mailText));
 
 const email = v.object({
   direction: v.optional(v.picklist(['Inbound', 'Outbound'])),
@@ -32,10 +33,10 @@ const email = v.object({
   inReplyTo: text,
   references: texts,
   threadId: text,
-  htmlBody: v.optional(fileId),
-  attachments: v.optional(v.array(fileId)),
-  inlineAssets: v.optional(v.array(v.object({ contentId: v.string(), file: fileId }))),
-  rawEml: v.optional(fileId),
+  htmlBody: v.optional(miloaId),
+  attachments: v.optional(v.array(miloaId)),
+  inlineAssets: v.optional(v.array(v.object({ contentId: mailText, file: miloaId }))),
+  rawEml: v.optional(miloaId),
 } satisfies Record<EmailField, v.GenericSchema>);
 
 export type Email = v.InferOutput<typeof email>;

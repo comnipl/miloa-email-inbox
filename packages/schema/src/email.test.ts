@@ -59,3 +59,22 @@ test('limits snippets to 1 KiB without splitting Unicode', () => {
   const values = encodeEmail({ ...minimal, snippet: '日'.repeat(400) }, ids);
   expect(decodeEmail(values, ids).snippet).toBe('日'.repeat(341));
 });
+
+test('replaces NUL in scalar, array and nested text before writing', () => {
+  const values = encodeEmail({
+    ...minimal, fromName: 'A\0B', to: ['a\0b'], inlineAssets: [{ contentId: 'c\0d', file }],
+  }, ids);
+  expect(JSON.stringify(values)).not.toContain('\\u0000');
+  expect(decodeEmail(values, ids)).toMatchObject({
+    fromName: 'A�B', to: ['a�b'], inlineAssets: [{ contentId: 'c�d', file }],
+  });
+});
+
+test('a missing flag cannot silently change an email status', () => {
+  const values = encodeEmail(minimal, ids);
+  for (const flag of ['read', 'starred'] as const) {
+    const partial = { ...values };
+    delete partial[ids.fields[flag]];
+    expect(() => decodeEmail(partial, ids)).toThrow();
+  }
+});

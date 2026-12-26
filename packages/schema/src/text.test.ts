@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { neutralizeDirectives, normalizeMessageId, truncateUtf8 } from './text';
+import { neutralizeDirectives, normalizeMessageId, prepareEmailBody, truncateUtf8 } from './text';
 
 test('Message-ID keeps case and removes only surrounding whitespace and brackets', () => {
   expect(normalizeMessageId('  <MiXeD@Example.COM>\r\n')).toBe('MiXeD@Example.COM');
@@ -24,4 +24,19 @@ test.each(['image', 'pdf', 'audio', 'video', 'file', 'entry'])('neutralizes ever
   expect(safe.replaceAll('\u200b', '')).toBe(input);
   expect(neutralizeDirectives(safe)).toBe(safe);
   expect(neutralizeDirectives('::other[ ::file ::')).toBe('::other[ ::file ::');
+});
+
+test.each([':entry', '::entry', ':::entry'])('prevents labelled and unlabelled %s references', opener => {
+  const ref = '{#01k9t4m6n8p0q2r4s6v8w0x2yc}';
+  const input = opener + ref + ' ' + opener + '[label]' + ref;
+  const safe = neutralizeDirectives(input);
+  expect(safe).not.toContain(':entry');
+  expect(safe.replaceAll('\u200b', '')).toBe(input);
+});
+
+test('accounts for inserted characters before limiting the body to 64 KiB', () => {
+  const body = prepareEmailBody('\0::file[' + 'x'.repeat(65536));
+  expect(body).not.toContain('\0');
+  expect(body).not.toContain('::file[');
+  expect(new TextEncoder().encode(body)).toHaveLength(65536);
 });

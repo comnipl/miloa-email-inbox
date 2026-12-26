@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { miloaId } from './id';
 
 const name = v.pipe(v.string(), v.trim(), v.nonEmpty());
 const address = v.pipe(name, v.regex(/^[^@*\s]+@[^@*\s]+$/));
@@ -20,7 +21,7 @@ const condition = v.variant('op', [
   v.strictObject({ field, op: v.literal('exists') }),
 ]);
 const action = v.variant('type', [
-  v.strictObject({ type: v.literal('addTag'), tagId: v.pipe(v.string(), v.regex(/^[0-7][0-9a-hjkmnp-tv-z]{25}$/)) }),
+  v.strictObject({ type: v.literal('addTag'), tagId: miloaId }),
   v.strictObject({ type: v.picklist(['archive', 'read', 'star']) }),
 ]);
 const rule = v.strictObject({
