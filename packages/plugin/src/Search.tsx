@@ -50,7 +50,7 @@ export function Search({ query, set, accounts, close }: {
   return <div className="search">
     <div className="toolbar">
       <div className="input grow"><Icon name="search" size={14} />
-        <input autoFocus aria-label="Search emails" placeholder="Search emails" value={query.text ?? ''}
+        <input aria-label="Search emails" placeholder="Search emails" value={query.text ?? ''}
           onChange={e => set({ text: e.target.value })} />
         <Tool label="Close search" icon="close" action={close} />
       </div>

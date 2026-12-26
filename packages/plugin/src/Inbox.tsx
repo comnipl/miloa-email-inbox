@@ -63,12 +63,23 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
   const bulk = selection.length > 0;
   const currentKey = bulk ? cursor : opened?.key;
   const index = list.rows.findIndex(row => row.key === currentKey);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    lastRow.current = null;
+  }, [query, text]);
+  useLayoutEffect(() => {
     if (currentKey && index >= 0) lastRow.current = { key: currentKey, index };
-  }, [currentKey, index]);
+  }, [currentKey, index, query, text]);
   const actions = useActions(client, box, ids => {
-    setOpened(current => current && ids.includes(current.latest.id) ? undefined : current);
-    select(current => current === selected ? new Set() : current);
+    const changed = new Set(ids);
+    setOpened(current => current && changed.has(current.latest.id) ? undefined : current);
+    select(current => {
+      if (current !== selected) return current;
+      const remaining = new Set(current);
+      for (const row of selection) {
+        if (row.members.every(mail => changed.has(mail.id))) remaining.delete(row.key);
+      }
+      return remaining;
+    });
   });
   useEffect(() => {
     const timer = setTimeout(() => setText(query.text?.trim() ?? ''), 250);
@@ -78,8 +89,13 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
     setQuery(previous => ({ ...previous, ...patch }));
     select(new Set());
     setCursor(undefined);
-    if (index < 0) lastRow.current = null;
     scroll.current?.scrollTo(0, 0);
+  }
+  function openSearch() {
+    select(new Set());
+    if (matchMedia('(width < 720px)').matches) setOpened(undefined);
+    setSearch(true);
+    requestSearchFocus(true);
   }
   function closeSearch() {
     setSearch(false);
@@ -111,13 +127,15 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
     const target = bulk ? selection : conversation.loading && current ? [current] : conversation.selection;
     switch (key) {
       case '/':
-        select(new Set());
-        if (matchMedia('(width < 720px)').matches) setOpened(undefined);
-        setSearch(true);
-        requestSearchFocus(true);
+        openSearch();
         break;
+      case 'x':
       case 'j':
       case 'k': {
+        if (key === 'x' && current) {
+          toggle(current);
+          break;
+        }
         const last = lastRow.current;
         const anchor = index >= 0 ? index : list.rows.findIndex(row => row.key === last?.key);
         const position = anchor >= 0 ? anchor : last?.index ?? 0;
@@ -126,14 +144,10 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
         const next = list.rows[nextIndex];
         if (next) {
           scroll.current?.querySelectorAll('.row')[nextIndex]?.scrollIntoView({ block: 'nearest' });
-          if (bulk) setCursor(next.key);
+          if (key === 'x') toggle(next);
+          else if (bulk) setCursor(next.key);
           else open(next);
         }
-        break;
-      }
-      case 'x': {
-        const row = current ?? list.rows[0];
-        if (row) toggle(row);
         break;
       }
       case 'e': actions.change(target, { kind: 'archived', value: true }); break;
@@ -174,8 +188,8 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
               <button key={key} onClick={() => set({ folder: key })}>{folders[key]}</button>)}
           </Menu>
           <span className="grow" />
-          <Tool label="Search" icon="search" action={() => setSearch(true)} />
-          <Tool label="Filter emails" icon="filter" action={() => setSearch(true)} />
+          <Tool label="Search" icon="search" action={openSearch} />
+          <Tool label="Filter emails" icon="filter" action={openSearch} />
           <div className="segmented">
             <Tool label="Threads" icon="threads" active={query.mode === 'threads'} action={() => set({ mode: 'threads' })} />
             <Tool label="Messages" icon="mail" active={query.mode === 'messages'} action={() => set({ mode: 'messages' })} />

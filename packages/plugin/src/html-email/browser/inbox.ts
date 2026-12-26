@@ -237,14 +237,67 @@ await test('exiting bulk mode keeps the scroll position and a removed tail stays
 
 await test('account tabs retain mailbox states and plain links end at sentence boundaries', async t => {
   const host = new TestHost([
-    message(1, { read: true }, { body: '(https://example.test/a) https://example.test/b。続き https://example.test/w_(x)' }),
+    message(1, { read: true }, {
+      body: '(https://example.test/a) https://example.test/b。続き https://example.test/w_(x) ' +
+        '「https://example.test/c」 【https://example.test/d】 [https://example.test/q[x]]',
+    }),
     message(2, { account: 'work' }, { archived_at: 'archived' }),
   ]);
   const { outer } = await inbox(t, host);
   await outer.getByText('Subject 1').click();
   await outer.locator('.plain').waitFor();
   assert.deepEqual(await outer.locator('.plain .link').allTextContents(),
-    ['https://example.test/a', 'https://example.test/b', 'https://example.test/w_(x)']);
+    ['https://example.test/a', 'https://example.test/b', 'https://example.test/w_(x)',
+      'https://example.test/c', 'https://example.test/d', 'https://example.test/q[x]']);
   await outer.getByRole('button', { name: 'work' }).click();
   await outer.getByText('No emails in Inbox').waitFor();
+});
+
+await test('ending selection keeps search text intact and navigation in the results', async t => {
+  const host = new TestHost(Array.from({ length: 8 }, (_, i) => message(i + 1, { read: true })));
+  host.data.push(message(9, { read: true }, { title: 'Outside results' }));
+  const { outer, page } = await inbox(t, host);
+  await outer.getByRole('button', { name: 'Search', exact: true }).click();
+  const input = outer.getByRole('textbox', { name: 'Search emails' });
+  await outer.locator('.search input:focus').waitFor();
+  await page.keyboard.type('subject');
+  await outer.getByText('Outside results').waitFor({ state: 'detached' });
+  await outer.getByText('Subject 6').click();
+  for (const [exit, next] of [['Escape', 5], ['x', 4], ['e', 3]] as const) {
+    await page.keyboard.press('x');
+    await outer.getByText('1 selected').waitFor();
+    await page.keyboard.press(exit);
+    if (exit === 'e') await outer.getByText('Email archived').waitFor();
+    await input.waitFor();
+    await page.keyboard.press('j');
+    assert.equal(await input.inputValue(), 'subject');
+    await outer.getByRole('heading', { name: 'Subject ' + next }).waitFor();
+  }
+  await page.keyboard.press('e');
+  await outer.getByText('Select an email to read').waitFor();
+  await page.keyboard.press('x');
+  await outer.getByRole('checkbox', { name: 'Select Subject 2', checked: true }).waitFor();
+});
+
+await test('a new mailbox starts at the top when the open message is absent', async t => {
+  const host = new TestHost(Array.from({ length: 12 }, (_, i) => message(i + 1, { read: true, starred: i % 2 === 0 })));
+  const { outer, page } = await inbox(t, host);
+  await outer.getByText('Subject 8').click();
+  await outer.getByRole('button', { name: 'Mailbox' }).click();
+  await outer.getByText('Starred', { exact: true }).click();
+  await outer.locator('.summary').getByText('Subject 8').waitFor({ state: 'detached' });
+  await outer.locator('.summary').getByText('Subject 11').waitFor();
+  await page.keyboard.press('j');
+  await outer.getByRole('heading', { name: 'Subject 11' }).waitFor();
+});
+
+await test('archiving from the reader preserves unrelated selections', async t => {
+  const host = new TestHost(Array.from({ length: 8 }, (_, i) => message(i + 1, { read: true })));
+  const { outer } = await inbox(t, host);
+  await outer.getByText('Subject 5').click();
+  for (const n of [8, 7]) await outer.getByRole('checkbox', { name: 'Select Subject ' + n }).click();
+  await outer.locator('.reader').getByRole('button', { name: 'Archive' }).click();
+  await outer.getByText('Email archived').waitFor();
+  assert.deepEqual(host.writes, ['5']);
+  assert.equal(await outer.getByRole('checkbox', { checked: true }).count(), 2);
 });
