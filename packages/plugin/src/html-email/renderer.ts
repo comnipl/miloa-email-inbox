@@ -106,7 +106,7 @@ function render(html: string, images: InlineImage[]) {
     if (value !== null) document.documentElement.setAttribute(name, value);
   }
   const defaults = document.createElement('style');
-  defaults.textContent = 'html {background:white} body {margin:0}';
+  defaults.textContent = 'html {background:white; font-family:sans-serif} body {margin:0}';
   document.head.append(defaults, ...clean.querySelectorAll('head style'));
   document.body.replaceWith(body);
   fitContent();

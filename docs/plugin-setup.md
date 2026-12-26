@@ -70,7 +70,7 @@ Important permission notes:
    - **Email tag:** Choose your `Email` tag. If only one tag in the workspace is named `Email`, it is selected automatically.
      - The plugin checks [all 21 fields](../packages/schema/email-tag.json) and their types, including the `Direction` variants and `Inline Assets` subfields.
      - When valid, the status reads *"All 21 fields found. You can rename them later without breaking this view."* After you save the view, it stores the tag, field, and variant IDs, so renaming them later keeps working. Deleting one of the 21 fields or changing its type breaks the view until fixed.
-   - **Default list:** Choose **Threads** (default) or **Messages**. You can still switch modes temporarily from the view toolbar.
+   - **Default list:** Choose **Threads** (default) or **Messages**.
    - **Show external images:** On by default. Turn this off to block remote images in HTML emails so senders cannot use them to detect when you open an email (embedded `cid:` inline images still render).
 5. Select **Create**.
 
@@ -79,7 +79,7 @@ To change these settings later, right-click the view in the sidebar and choose *
 ## Using the inbox
 
 - **No sending or replying:** The view is for reading and organizing imported mail only.
-- **Folders, accounts, and modes:** Switch between **Inbox**, **Starred**, and **All Mail** from the mailbox menu, filter by **All accounts** or an individual account, and switch between **Threads** and **Messages**.
+- **Folders and accounts:** Switch between **Inbox**, **Starred**, and **All Mail** from the mailbox menu, and filter by **All accounts** or an individual account. Change **Default list** in the view settings to list threads or single messages.
 - **Read state:** Opening an email marks it as read once its body is readable—immediately for plain-text mail, and once the HTML body finishes rendering for HTML mail. In a thread, only the latest message starts expanded. Older messages are marked read when you expand them and their body finishes loading.
 - **Per-message actions:** For HTML mail, **More email actions** lets you switch between **Show as plain text** and **Show HTML**. The menu also offers **Mark as unread**, **Open entry**, **Download original** (when `Raw EML` is attached), and **Delete this email**.
 - **Thread actions:** In **Threads** mode, actions (archive / **Move to Inbox**, delete, mark read or unread, star or unstar, and tag changes) apply to all emails in the thread within the view’s filter, **including archived ones**. Archiving shows a brief **Undo** button.

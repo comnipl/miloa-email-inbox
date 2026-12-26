@@ -57,11 +57,13 @@ export const subjectLabel = (subject?: string) => subject || '(No Subject)';
 export const sender = (mail: { email: { fromName?: string; fromAddress?: string } }) =>
   mail.email.fromName || mail.email.fromAddress || 'Unknown sender';
 
+export const timeLabel = (date: Date) => `${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`;
+
 export function dateLabel(timestamp: string, detail = false) {
   const date = new Date(timestamp);
   const now = new Date();
   if (date.toDateString() === now.toDateString()) {
-    return (detail ? 'Today, ' : '') + date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return (detail ? 'Today, ' : '') + timeLabel(date);
   }
   now.setDate(now.getDate() - 1);
   if (date.toDateString() === now.toDateString()) return 'Yesterday';

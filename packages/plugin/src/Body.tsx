@@ -57,7 +57,8 @@ function PlainText({ body, open }: { body: string; open: (url: string) => void }
     const url = URL.parse(href);
     if (!url) return part;
     return <Fragment key={i}>
-      <button className="link" onClick={() => open(url.href)}>{href}</button>{part.slice(href.length)}
+      <a className="link" href={url.href} onAuxClick={event => event.preventDefault()}
+        onClick={event => { event.preventDefault(); open(url.href); }}>{href}</a>{part.slice(href.length)}
     </Fragment>;
   })}</div>;
 }

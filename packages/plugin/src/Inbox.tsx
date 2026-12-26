@@ -190,10 +190,6 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
           <span className="grow" />
           <Tool label="Search" icon="search" action={openSearch} />
           <Tool label="Filter emails" icon="filter" action={openSearch} />
-          <div className="segmented">
-            <Tool label="Threads" icon="threads" active={query.mode === 'threads'} action={() => set({ mode: 'threads' })} />
-            <Tool label="Messages" icon="mail" active={query.mode === 'messages'} action={() => set({ mode: 'messages' })} />
-          </div>
         </div>}
       {(!search || bulk) && <div className="accounts">
         <button aria-pressed={!query.account} onClick={() => set({ account: undefined })}>All accounts</button>
@@ -217,10 +213,11 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
 }
 
 function Connected({ client, ids, tags }: { client: PluginClient; ids: EmailIds; tags: readonly Tag[] }) {
+  const { config } = useMiloa();
   const { mailbox, watch } = useMailbox(client, ids);
   if (watch.error) return <Status icon="alert" title="Couldn’t load emails" message="Check your permission to read entries." />;
   if (!mailbox) return <Loading />;
-  return <MailView client={client} box={mailbox} tags={tags.filter(t => t.kind === 'tag' && t.id !== ids.tagId)} />;
+  return <MailView key={preferences(config).mode} client={client} box={mailbox} tags={tags.filter(t => t.kind === 'tag' && t.id !== ids.tagId)} />;
 }
 
 export function Inbox({ client }: { client: PluginClient }) {
