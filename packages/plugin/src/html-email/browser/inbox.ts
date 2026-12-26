@@ -41,6 +41,14 @@ await test('only opened HTML is rendered and only readable messages are marked r
   });
   const { outer, requests } = await openPlugin(page, 'dist/email-inbox.miloaplugin', true,
     { granted_permissions: manifest.permissions });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const checkbox = outer.getByRole('checkbox').first();
+  await checkbox.click();
+  for (const selector of ['button.check', '.summary']) {
+    assert.equal(await outer.locator(selector).first().evaluate(el => getComputedStyle(el).transitionDuration), '0s');
+  }
+  assert.equal(await outer.locator('.scroll').evaluate(el => el.scrollTop), 0);
+  await outer.getByRole('button', { name: 'End selection' }).click();
   await outer.getByText('Subject 2').click();
   await outer.getByText('Loading email').waitFor();
   assert.deepEqual(host.writes, []);

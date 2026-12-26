@@ -265,6 +265,6 @@ dialog button { height: 36px; padding: 0 12px; font-weight: 500; border-radius: 
   .problems button { height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .summary, .check { transition: none; }
+  .summary, button.check { transition: none; }
   .icon.spinner { animation: none; }
 }
