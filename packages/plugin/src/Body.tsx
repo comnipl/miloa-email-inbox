@@ -1,6 +1,6 @@
 import { readFile, type PluginClient } from '@comnipl/miloa-plugin-sdk';
 import { useFiles, useMiloa } from '@comnipl/miloa-plugin-sdk/react';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { HtmlEmail, imageLimits, type EmailContent, type InlineImage } from './html-email/HtmlEmail';
 import type { Mail } from './data';
 import { single, type Actions } from './actions';
@@ -30,6 +30,21 @@ interface Props {
   external: boolean;
   plain: boolean;
   showPlain: () => void;
+}
+
+function PlainText({ body, open }: { body: string; open: (url: string) => void }) {
+  // The Worker quotes punctuation for Markdown storage. Render the original text without interpreting markup.
+  const text = body.replace(/\\([\\`*_{}[\]()<>#+.!|~$=-])/g, '$1');
+  const parts = text.split(/(\b(?:https?:\/\/|mailto:|tel:)[^\s<>"]+)/gi);
+  return <div className="plain">{parts.map((part, i) => {
+    if (i % 2 === 0) return part;
+    const href = part.replace(/[.,!?;:。、！？]+$/u, '');
+    const url = URL.parse(href);
+    if (!url) return part;
+    return <Fragment key={i}>
+      <button className="link" onClick={() => open(url.href)}>{href}</button>{part.slice(href.length)}
+    </Fragment>;
+  })}</div>;
 }
 
 export function Body({ client, actions, mail, external, plain, showPlain }: Props) {
@@ -62,8 +77,7 @@ export function Body({ client, actions, mail, external, plain, showPlain }: Prop
 
   if (!html) return <>
     {denied && <div className="banner">Showing plain text. File read permission is required to show HTML.</div>}
-    <div className="plain">{mail.body.split(/(https?:\/\/[^\s<>"]+)/gi).map((part, i) =>
-      i % 2 ? <button className="link" key={i} onClick={() => actions.link(part)}>{part}</button> : part)}</div>
+    <PlainText body={mail.body} open={actions.link} />
   </>;
   if (result === 'error') return <Status icon="alert" title="Couldn’t show the HTML version"
     message="You can try again or read the plain text.">

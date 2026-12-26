@@ -14,17 +14,20 @@ await test('only opened HTML is rendered and only readable messages are marked r
   const host = new TestHost([
     message(1, { threadId, htmlBody: ids.fields.to }),
     message(2, { threadId, htmlBody: ids.fields.cc }),
-    message(3, { htmlBody: ids.fields.rawEml }),
+    message(3, { htmlBody: ids.fields.rawEml }, { body: 'See https://example\\.test/my\\-order?id\\=1\\.' }),
   ]);
   const reads: string[] = [];
+  let opened!: (url: string) => void;
+  const link = new Promise<string>(resolve => { opened = resolve; });
   const html = Array.from(new TextEncoder().encode('<p>Readable now</p><img src="https://images.test/pixel">'));
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   await page.exposeFunction('request', async (method: string, params: SearchEntries & CountEntries & {
-    file_ids: string[]; file_id: string; id: string; update: UpdateEntry;
+    file_ids: string[]; file_id: string; id: string; update: UpdateEntry; url: string;
   }) => {
     switch (method) {
       case 'tags.list': return [tag];
+      case 'ui.open_url': opened(params.url); return null;
       case 'events.watch': return { watch_id: 'mail' };
       case 'entries.counts': return { total: await host.count(params) };
       case 'entries.search': return host.search(params);
@@ -75,7 +78,9 @@ await test('only opened HTML is rendered and only readable messages are marked r
   assert.deepEqual(requests, ['https://images.test/pixel']);
   assert.deepEqual(host.writes, ['2']);
   await outer.getByText('Show plain text').click();
-  await outer.getByText('unsearchable').waitFor();
+  assert.equal(await outer.locator('.plain').textContent(), 'See https://example.test/my-order?id=1.');
+  await outer.getByRole('button', { name: 'https://example.test/my-order?id=1', exact: true }).click();
+  assert.equal(await link, 'https://example.test/my-order?id=1');
   await outer.locator('.folder small').getByText('2').waitFor();
   assert.deepEqual(host.writes, ['2', '3']);
 });
