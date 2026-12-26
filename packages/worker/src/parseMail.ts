@@ -110,10 +110,11 @@ async function headersOnly(raw: ArrayBuffer): Promise<MimeMessage> {
   let end = 0;
   while (end < headers.length) {
     const lf = headers.indexOf(10, end);
-    const next = lf < 0 ? headers.length : lf + 1;
-    remaining -= Math.max(64, next - end);
+    let lineEnd = lf < 0 ? headers.length : lf;
+    while (lineEnd > end && headers[lineEnd - 1] === 13) lineEnd--;
+    remaining -= Math.max(64, lineEnd - end);
     if (remaining < 0) break;
-    end = next;
+    end = lf < 0 ? headers.length : lf + 1;
   }
   try {
     const mail = await PostalMime.parse(headers.subarray(0, end), { forceRfc822Attachments: true });

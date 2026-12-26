@@ -10,6 +10,7 @@ const hidden = new Set(['script', 'style', 'template', 'title']);
 
 function extractHtml(html: string, cids: Set<string>): string {
   let text = '';
+  let omittedText = false;
   let hiddenDepth = 0;
   let quoted = 0;
   let style = false;
@@ -57,7 +58,11 @@ function extractHtml(html: string, cids: Set<string>): string {
     },
     ontext(value) {
       if (style) css(value);
-      if (hiddenDepth || text.length > BODY_BYTES) return;
+      if (hiddenDepth || omittedText) return;
+      if (text.length > BODY_BYTES) {
+        omittedText = /\S/.test(value);
+        return;
+      }
       const line = value.replace(/\s+/g, ' ');
       if (!text || text.endsWith('\n')) {
         if (!line.trimStart()) return;
@@ -68,7 +73,7 @@ function extractHtml(html: string, cids: Set<string>): string {
       }
     },
   }).end(html);
-  return text.trimEnd();
+  return omittedText ? text : text.trimEnd();
 }
 
 function markdown(text: string): string {

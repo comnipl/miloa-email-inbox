@@ -272,3 +272,20 @@ test('reads body and inline images when HTML omits head and body delimiters', as
   expect(mail.body).toBe('Text');
   expect(mail.inlineAssets[0]?.contentId).toBe('logo');
 });
+
+test('marks HTML omitted after a paragraph that exactly fills the body', async () => {
+  const full = 'a'.repeat(65536);
+  const html = 'Content-Type: text/html\r\n\r\n<p>' + full + '</p>';
+  expect((await parseMail(bytes(html))).body).toBe(full);
+  const mail = await parseMail(bytes(html + '<p>tail</p>'));
+  expect(mail.body.endsWith('\n\n…（本文省略）')).toBe(true);
+  expect(encoder.encode(mail.body)).toHaveLength(65536);
+});
+
+test.each(['\r\n', '\n'])('excludes %j line endings from the header budget', async eol => {
+  const padding = ('Received: '.padEnd(2097, 'x') + eol).repeat(1000);
+  const headers = ['Content-Type: multipart/mixed', 'Message-ID: <at-limit>', '', 'broken'];
+  const mail = await parseMail(bytes(padding + headers.join(eol)));
+  expect(mail.needsRawEml).toBe(true);
+  expect(mail.messageId).toBe('at-limit');
+});
