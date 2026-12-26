@@ -62,9 +62,9 @@ function fitContent() {
 function render(html: string, images: InlineImage[]) {
   const purifier = DOMPurify(window);
   purifier.addHook('uponSanitizeElement', (node, { tagName }) => {
-    if (tagName !== 'style') return;
-    const css = node.textContent?.trim();
-    if (css?.startsWith('<!--') && css.endsWith('-->')) node.textContent = css.slice(4, -3);
+    if (tagName === 'style' && node.textContent) {
+      node.textContent = node.textContent.replace(/<!--|-->/g, ' ').replace(/<(?=[/\w!])/g, '\\3c ');
+    }
   });
   const clean = purifier.sanitize(html, {
     USE_PROFILES: { html: true },

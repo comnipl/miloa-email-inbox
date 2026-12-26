@@ -32,16 +32,21 @@ export function HtmlEmail({ html, images, externalImages = true, onLink, onStatu
     const policy = externalImages ? '' : '<meta http-equiv="Content-Security-Policy" content="img-src data: blob:">';
     frame.srcdoc = `<!doctype html><html data-email><head>${policy}<meta charset="utf-8"></head><body>${pluginScript}</body></html>`;
 
-    let phase: 'waiting' | 'sent' | 'ready' = 'waiting';
+    let active: { source: Window; ready: boolean } | undefined;
     const fail = () => {
       cleanup();
       status('error');
     };
     const receive = ({ source, data }: MessageEvent) => {
       if (!source || source !== frame.contentWindow || !data || typeof data !== 'object') return;
-      if (phase === 'waiting') {
+      if (source !== active?.source) {
         if (data.type !== 'email:ready') return;
-        phase = 'sent';
+        if (active) {
+          clearTimeout(timer);
+          timer = setTimeout(fail, 5000);
+          status('loading');
+        }
+        active = { source, ready: false };
         try {
           source.postMessage({ type: 'email:render', html, images: selectImages(images) }, '*');
         } catch {
@@ -49,12 +54,12 @@ export function HtmlEmail({ html, images, externalImages = true, onLink, onStatu
         }
       } else if (data.type === 'email:height' && Number.isSafeInteger(data.height) && data.height > 0) {
         frame.style.height = Math.min(data.height, maxHeight) + 'px';
-        if (phase === 'sent') {
+        if (!active.ready) {
           clearTimeout(timer);
-          phase = 'ready';
+          active.ready = true;
           status('ready');
         }
-      } else if (data.type === 'email:link' && phase === 'ready') {
+      } else if (data.type === 'email:link' && active.ready) {
         const target = readLink(data);
         if (target) link(target);
       } else if (data.type === 'email:error') {
@@ -68,7 +73,7 @@ export function HtmlEmail({ html, images, externalImages = true, onLink, onStatu
     };
 
     status('loading');
-    const timer = setTimeout(fail, 5000);
+    let timer = setTimeout(fail, 5000);
     window.addEventListener('message', receive);
     container.current!.append(frame);
     return cleanup;

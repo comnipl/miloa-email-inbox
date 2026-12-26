@@ -95,6 +95,30 @@ async function checkMessage(outer: Frame) {
   ]);
 }
 
+async function checkMovedMessage(outer: Frame) {
+  await outer.locator('textarea').fill(`<style>/* <td> */ p{--cell:1}</style>
+    <style><!-- .other{} --> p{--trailing:2}</style>
+    <style><!-- .other{} --> <!-- p{--second:3} --></style>
+    <style>.icon{background:url("data:image/svg+xml,<svg/>")} p{--icon:4}</style>
+    <p>Moved message</p>`);
+  const frame = outer.frameLocator('iframe');
+  const paragraph = frame.getByText('Moved message');
+  await paragraph.waitFor();
+  await outer.getByText('ready', { exact: true }).waitFor();
+  await outer.locator('iframe').evaluate(el => {
+    const container = el.parentElement!;
+    container.parentElement!.insertBefore(container, container.previousSibling);
+  });
+  const values = await paragraph.evaluate(el => {
+    const style = getComputedStyle(el);
+    return ['cell', 'trailing', 'second', 'icon'].map(key => style.getPropertyValue('--' + key).trim());
+  });
+  assert.deepEqual(values, ['1', '2', '3', '4']);
+  await outer.getByText('ready', { exact: true }).waitFor();
+  await outer.locator('textarea').fill('');
+  await outer.locator('iframe').waitFor({ state: 'detached' });
+}
+
 async function checkHiddenMessage(outer: Frame) {
   const hidden = await outer.addStyleTag({ content: 'iframe { display:none!important }' });
   await outer.locator('textarea').fill('<html dir="rtl" lang="ar"><body><div style="width:1200px;height:200px">Wide</div></body></html>');
@@ -120,6 +144,7 @@ for (const engine of [chromium, firefox, webkit]) {
       const page = await browser.newPage();
       const { outer, requests } = await openPlugin(page, 'dist/browser/email-inbox.miloaplugin', external);
       await checkHiddenMessage(outer);
+      await checkMovedMessage(outer);
       await checkMessage(outer);
       assert.deepEqual(requests, []);
       const previous = outer.childFrames()[0]!;
