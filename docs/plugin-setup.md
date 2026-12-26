@@ -40,7 +40,7 @@ The plugin manifest (`packages/plugin/manifest.json`) requests the permissions b
 | --- | --- |
 | `entries:read` | List emails and threads, search and filter mail, show unread counts, and watch for new or changed emails. |
 | `entries:write` | Mark emails read or unread, star or unstar, archive or move back to Inbox, add or remove tags, and delete emails. |
-| `tags:read` | Find the `Email` tag and verify its 20 fields, and list other tags so you can apply them as labels. |
+| `tags:read` | Find the `Email` tag and verify its 21 fields, and list other tags so you can apply them as labels. |
 | `files:read` | Read `HTML Body` files, `Inline Assets` (`cid:` images), and attachment names and sizes. Without it, HTML emails fall back to plain text. |
 | `ui:navigate` | Open the underlying miloa entry when you select **Open entry** or inspect an email that cannot be shown. |
 | `ui:download` | Download attachments and original `.eml` files (**Download original**). |
@@ -68,8 +68,8 @@ Important permission notes:
 3. Under **View Type > Plugins**, select **Email Inbox**.
 4. Configure **Plugin Settings** (**Email Inbox Settings**):
    - **Email tag:** Choose your `Email` tag. If only one tag in the workspace is named `Email`, it is selected automatically.
-     - The plugin checks [all 20 fields](../packages/schema/email-tag.json) and their types, including the `Direction` variants and `Inline Assets` subfields.
-     - When valid, the status reads *"All 20 fields found. You can rename them later without breaking this view."* After you save the view, it stores the tag, field, and variant IDs, so renaming them later keeps working. Deleting one of the 20 fields or changing its type breaks the view until fixed.
+     - The plugin checks [all 21 fields](../packages/schema/email-tag.json) and their types, including the `Direction` variants and `Inline Assets` subfields.
+     - When valid, the status reads *"All 21 fields found. You can rename them later without breaking this view."* After you save the view, it stores the tag, field, and variant IDs, so renaming them later keeps working. Deleting one of the 21 fields or changing its type breaks the view until fixed.
    - **Default list:** Choose **Threads** (default) or **Messages**. You can still switch modes temporarily from the view toolbar.
    - **Show external images:** On by default. Turn this off to block remote images in HTML emails so senders cannot use them to detect when you open an email (embedded `cid:` inline images still render).
 5. Select **Create**.
@@ -84,6 +84,7 @@ To change these settings later, right-click the view in the sidebar and choose *
 - **Per-message actions:** For HTML mail, **More email actions** lets you switch between **Show as plain text** and **Show HTML**. The menu also offers **Mark as unread**, **Open entry**, **Download original** (when `Raw EML` is attached), and **Delete this email**.
 - **Thread actions:** In **Threads** mode, actions (archive / **Move to Inbox**, delete, mark read or unread, star or unstar, and tag changes) apply to all emails in the thread within the view’s filter, **including archived ones**. Archiving shows a brief **Undo** button.
 - **Deletion and attachments:** The toolbar asks for confirmation before deleting a thread. Choose **Delete this email** in a message’s menu to delete only that message. Attachment files remain in workspace storage.
+- **Subjects and entry titles:** The message list, reading pane, delete confirmations, and **Subject** search read the `Subject` field rather than the entry title. Changing the `Email` tag's title template or editing entry titles in miloa does not affect subject display or **Subject** search.
 - **Search and filters:**
   - Select **Search** or **Filter emails** in the toolbar, or press `/`.
   - By default, **Search in** searches **Subject**, **Sender** (`From Name` and `From Address`), and **Beginning of email** (`Snippet`, an excerpt of up to 1 KiB).
@@ -121,6 +122,12 @@ Shortcuts other than `Esc` are inactive while typing in an input, and all shortc
 
 2. In miloa, open **Settings > Plugins**, select **Upload plugin**, and upload the new `email-inbox.miloaplugin`. Uploading a package with the same ID (`email-inbox`) replaces it in place while keeping existing views and saved settings.
 3. If the update requests new permissions, miloa prompts you to review them (and shows a **New permissions** badge with **Review** in **Settings > Plugins** and a banner in the view). Review the changes and select **Approve** if you trust them.
+
+If you have an existing Email Inbox view saved with the older 20-field mapping:
+
+1. Update the `Email` tag first so it includes `Subject` (see [Update the Worker](worker-setup.md#update-the-worker)).
+2. Create a new Email Inbox view (see [Create and configure an Email Inbox view](#2-create-and-configure-an-email-inbox-view)) to save all 21 field IDs, then delete the old view. Older 20-field view settings are not compatible.
+3. Older entries are not migrated automatically. Entries without a `Subject` value appear as `(No Subject)` and do not match **Subject** search unless their `Subject` field is populated.
 
 ### Stop using the plugin
 

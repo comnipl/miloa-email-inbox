@@ -49,10 +49,13 @@ Read this section before touching Cloudflare Email Routing.
 
    - `MILOA_WORKSPACE_ID` is the 26-character ID after `/w/` in your miloa app URL.
    - The default API URL is `https://api.miloa.io`. Set `MILOA_API_URL` to override it.
-   - Running `setup-tag` again produces the same output and makes no changes.
+   - Running `setup-tag` again with no file argument matches fields, `Inline Assets` subfields, and `Direction` variants by name, even when `MILOA_TAG_ID` selects the tag. It produces the same output and makes no changes once all 21 fields exist. If an existing `Email` tag is missing fields, `setup-tag` adds them (inserting `Subject` right before `From Address` if absent) and keeps the existing title template setting (unset or custom). If you renamed fields or variants, restore their original names before running `setup-tag` without a file argument.
+   - Passing a saved current mapping file (`pnpm setup-tag email-ids.json`) verifies the tag by ID without making write requests. It cannot upgrade an older mapping.
    - If multiple tags are named `Email`, the script stops; set `MILOA_TAG_ID` to choose one.
 
 3. Revoke the setup token in miloa.
+
+When creating a new `Email` tag, `setup-tag` defines all 21 fields and places `Subject` before `From Address` as the canonical subject field. It also sets the tag's title template to derive entry titles from `Subject`, so editing `Subject` updates the title automatically. On import, the Worker writes the parsed subject to both `Subject` and the entry's manual title. If the subject is missing or empty, it uses `(No Subject)`. Values longer than 4 KiB of UTF-8 are truncated, which records `Import Warnings` and attempts to attach the original in `Raw EML`. When a title template is configured, it takes precedence over the manual title. Without a template, the manual title is used as the entry title.
 
 Renaming the `Email` tag or its fields later is safe because the Worker uses IDs. Deleting a field or changing a field's type pauses ingestion until fixed.
 
@@ -285,7 +288,7 @@ Actions:
 - `{"type":"star"}`
 - `{"type":"addTag","tagId":"<26-char tag ID>"}`
 
-If an `addTag` target cannot be added (for example, missing permission, unknown tag, or required fields on that tag), the entry is still created with only the `Email` tag and the failure is recorded in `Import Warnings`.
+If an `addTag` target cannot be added (for example, missing permission, unknown tag, required fields on that tag, or a conflicting title template on another tag), the Worker retries without the rule's added tags, creates the entry with only the `Email` tag, and records the failure in `Import Warnings`.
 
 ### `rawEml`
 
@@ -333,6 +336,15 @@ cd packages/worker && pnpm exec wrangler deploy
 ```
 
 Keep your local `bucket_name` edit in `packages/worker/wrangler.jsonc`. Secrets, the R2 bucket, and the queue remain intact.
+
+If you are upgrading from a version before the `Subject` field was added, update the `Email` tag and `EMAIL_IDS` (which now requires `fields.subject`) before or alongside deploying:
+
+1. Issue a temporary setup token as in [Step 1](#1-create-the-email-tag). If you renamed any fields, `Inline Assets` subfields, or `Direction` variants on the `Email` tag, restore their original names first. Running `setup-tag` without a file argument always matches fields and variants by name, even when `MILOA_TAG_ID` is set.
+2. Run `pnpm --silent setup-tag > email-ids.new.json` without a file argument (set `MILOA_TAG_ID` if you renamed the tag or have multiple tags named `Email`). Write to a separate file so your existing `email-ids.json` is not overwritten if the command fails. Do not pass an older `email-ids.json` file because the file argument only verifies a current mapping by ID and cannot add missing fields.
+3. `setup-tag` inserts `Subject` before `From Address` and leaves the existing title template setting (unset or custom) unchanged. If you want entry titles to follow `Subject`, configure the `Email` tag's title template in miloa to use `Subject`.
+4. From `packages/worker`, upload the updated mapping with `pnpm exec wrangler secret put EMAIL_IDS < ../../email-ids.new.json`. Once the upload succeeds, replace `email-ids.json` with `email-ids.new.json` in the repository root (so no untracked mapping file remains) and revoke the setup token. No additional `MILOA_TOKEN` permissions are required.
+
+Existing entries imported before the `Subject` field existed are not migrated or backfilled (including by `/reimport`).
 
 ### Manage retention
 
@@ -397,7 +409,7 @@ After updating the Worker, you can re-import messages one at a time while their 
 What re-import updates and preserves:
 
 - Updates the entry body, `Snippet`, `HTML Body`, `Attachments`, `Inline Assets`, `Raw EML`, and `Import Warnings`. Manual edits to those parts can be overwritten.
-- Preserves `Read`, `Starred`, tags, archived state, subject, `Account`, `Message ID`, `Thread ID`, and the ledger deduplication key (re-importing does not reassign an existing message to another account).
+- Preserves `Read`, `Starred`, tags, archived state, `Account`, `Message ID`, `Thread ID`, and the ledger deduplication key (re-importing does not reassign an existing message to another account). Re-importing does not overwrite `Subject` or the entry's manual title (a custom title template that references updated fields can still change the derived title).
 - Does not restore an entry deleted in miloa.
 - Does not reset R2 retention (`rawRetentionDays` still counts from when the message first finished importing). While a re-import is `queued` or `failed`, the original stays in R2 even past expiration for recovery or `POST /retry`; once it succeeds, the original deadline applies again and an already-expired original becomes eligible for deletion.
 

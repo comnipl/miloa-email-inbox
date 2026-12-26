@@ -10,7 +10,7 @@
 ## How it works
 
 1. The Worker's `email()` handler stores each original message in Cloudflare R2, registers it with one Durable Object, and returns. If storing fails, the handler throws and Cloudflare answers with a temporary 4xx SMTP response so the sending server can retry under its own policy ([Cloudflare Email Handler: Error handling](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/#error-handling)).
-2. The Durable Object parses one message at a time and creates one miloa entry with the `Email` tag. Duplicate deliveries of the same message create one entry.
+2. The Durable Object parses one message at a time and creates one miloa entry with the `Email` tag, storing the canonical subject in `Subject`. Newly created `Email` tags derive entry titles from `Subject` automatically. Duplicate deliveries of the same message create one entry.
 3. If miloa is unreachable, messages remain queued and retry with increasing delays (starting at 30 seconds, doubling up to 60 minutes per message).
 
 ## Packages
@@ -35,8 +35,8 @@
 - **Spam filtering:** Mail received directly on your own domain does not pass Gmail's spam filter. Cloudflare does refuse mail that fails the sender's DMARC policy or comes from blocklisted IPs.
 - **Message size limits:** Cloudflare rejects inbound messages over 25 MiB ([Cloudflare Email Service limits](https://developers.cloudflare.com/email-service/platform/limits/)).
   - **Messages over 8 MiB:** Body text, HTML, referenced `cid:` inline images, and attachments are still imported, with transfer-encoded body reads capped at 512 KiB total for `text/plain` and 2 MiB total for `text/html`. Even for oversized HTML, plain text is preferred when present; otherwise, text is extracted from the leading portion of HTML that was read, and truncated HTML is not attached as `HTML Body`.
-  - **Entry and file limits:** Entry bodies are truncated to 64 KiB and `Snippet` to 1 KiB; truncating these alone does not add `Import Warnings` or attach `Raw EML`. Each entry allows up to 256 files including `HTML Body` and `Raw EML`.
-  - **Warnings and `Raw EML` fallback:** Exceeding the transfer-encoded body read caps above 8 MiB, exceeding the 256-file limit, omitting files that exceed miloa's upload link `max_size`, or failing to parse MIME content (which falls back to headers only) records `Import Warnings` and attaches the original in `Raw EML`. If the original itself exceeds `max_size` and cannot be uploaded, that omission is also recorded in `Import Warnings`.
+  - **Entry and file limits:** Entry bodies are truncated to 64 KiB and `Snippet` to 1 KiB; truncating these alone does not add `Import Warnings` or attach `Raw EML`. `Subject` is truncated to 4 KiB of UTF-8. Each entry allows up to 256 files including `HTML Body` and `Raw EML`.
+  - **Warnings and `Raw EML` fallback:** Exceeding the transfer-encoded body read caps above 8 MiB, truncating `Subject` past 4 KiB, exceeding the 256-file limit, omitting files that exceed miloa's upload link `max_size`, or failing to parse MIME content (which falls back to headers only) records `Import Warnings` and attempts to attach the original in `Raw EML`. If the original itself exceeds `max_size` and cannot be uploaded, that omission is also recorded in `Import Warnings`.
 - **Configuration size limit:** Each Cloudflare Worker variable or secret is limited to 5 KB ([Cloudflare Workers limits: Environment variables](https://developers.cloudflare.com/workers/platform/limits/#environment-variables)), which limits the size of `INBOX_CONFIG`.
 
 ## Development

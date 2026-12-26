@@ -9,3 +9,4 @@ result
 *.miloaplugin
 config.json
 email-ids.json
+email-ids.new.json
