@@ -12,6 +12,7 @@ export interface MailPart {
 export interface ParsedMail extends Pick<Email,
   'fromAddress' | 'fromName' | 'to' | 'cc' | 'sentAt' | 'inReplyTo' | 'references'
 > {
+  headers: MimeMessage['headers'];
   messageId: string;
   subject: string;
   body: string;
@@ -170,6 +171,7 @@ export async function parseMail(raw: ArrayBuffer, options: ParseOptions = {}): P
   if (mail.date !== undefined && !sentAt) warnings.push('Invalid Date header.');
   const from = mail.from?.group?.[0] ?? mail.from;
   return {
+    headers: mail.headers,
     subject: cleanMailText(mail.subject?.trim() || '(No Subject)'),
     fromAddress: from?.address ? cleanMailText(from.address) : undefined,
     fromName: from?.name ? cleanMailText(from.name) : undefined,

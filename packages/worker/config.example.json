@@ -1,7 +1,8 @@
 {
   "rawEml": "fallback",
+  "forwardingRecipients": ["forward@inbox.example.com"],
   "accounts": [
-    { "name": "Personal", "address": "me@example.com", "recipients": ["forward@inbox.example.com"] },
+    { "name": "Personal", "address": "me@example.com", "recipients": ["me@example.com", "forward@inbox.example.com"] },
     { "name": "Work", "address": "info@example.org", "recipients": ["*@example.org"] }
   ],
   "rules": [

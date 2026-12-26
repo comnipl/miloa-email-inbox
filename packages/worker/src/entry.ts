@@ -1,6 +1,7 @@
 import {
-  cleanMailText, encodeEmail, prepareEmailBody, resolveAccount, truncateUtf8, type Email, type EmailIds, type WorkerConfig,
+  cleanMailText, encodeEmail, prepareEmailBody, truncateUtf8, type Email, type EmailIds, type WorkerConfig,
 } from '@inbox/schema';
+import { deliveryAccount } from './forwarding';
 import type { Identity, Mail } from './ledger';
 import type { MailPart, ParsedMail } from './parseMail';
 import { applyRules } from './rules';
@@ -27,7 +28,7 @@ export function draft(
   parsed: ParsedMail, raw: ArrayBuffer, row: Mail, identity: Identity, config: WorkerConfig, ids: EmailIds,
 ) {
   const warnings = new Set(parsed.warnings);
-  if (identity.account === row.rcpt_to.toLowerCase() && !resolveAccount(config.accounts, row.rcpt_to)) {
+  if (identity.account === row.rcpt_to.toLowerCase() && !deliveryAccount(config, row.rcpt_to, parsed.headers)) {
     warnings.add('No account matched the recipient.');
   }
   let incomplete = parsed.needsRawEml;

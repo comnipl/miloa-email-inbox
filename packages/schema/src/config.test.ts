@@ -20,6 +20,16 @@ test('resolves RCPT TO independently of order and canonical address', () => {
   expect(resolveAccount(parseWorkerConfig(example).accounts, 'other@example.com')).toBeUndefined();
 });
 
+test('forwarding recipients are optional literal addresses independent of account patterns', () => {
+  const base = { accounts, rules: [] };
+  expect(parseWorkerConfig(base).forwardingRecipients).toBeUndefined();
+  expect(parseWorkerConfig({ ...base, forwardingRecipients: [' Inbox@Example.org '] }).forwardingRecipients)
+    .toEqual(['inbox@example.org']);
+  for (const forwardingRecipients of ['inbox@example.org', ['*'], ['*@example.org'], ['no domain'], null]) {
+    expect(() => parseWorkerConfig({ ...base, forwardingRecipients })).toThrow();
+  }
+});
+
 test('accepts all four predicates and actions', () => {
   const rules = [{
     all: [

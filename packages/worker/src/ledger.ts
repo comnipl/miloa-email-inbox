@@ -1,4 +1,5 @@
-import { resolveAccount, type WorkerConfig } from '@inbox/schema';
+import type { WorkerConfig } from '@inbox/schema';
+import { deliveryAccount } from './forwarding';
 import type { ParsedMail } from './parseMail';
 
 export type Receipt = { rawKey: string; rcptTo: string; mailFrom: string; receivedAt: number };
@@ -78,7 +79,7 @@ export class Ledger {
 
   identify(row: Mail, config: WorkerConfig, parsed: ParsedMail): Identity | undefined {
     if (row.thread_id !== null) return row;
-    const account = resolveAccount(config.accounts, row.rcpt_to)?.name ?? row.rcpt_to.toLowerCase();
+    const account = deliveryAccount(config, row.rcpt_to, parsed.headers)?.name ?? row.rcpt_to.toLowerCase();
     const { messageId } = parsed;
     const key = JSON.stringify([account, messageId, parsed.fromAddress?.toLowerCase(), parsed.sentAt]);
     return this.storage.transactionSync(() => {
