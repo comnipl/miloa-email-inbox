@@ -80,7 +80,7 @@ test('decodes RFC 2231 continuations and retains extensions within 255 code poin
   expect(mail.attachments.map(part => part.filename)).toEqual(['日本.txt', '😀'.repeat(251) + '.bin']);
 });
 
-test('generates a stable ID from the original and omits an invalid sentAt', async () => {
+test('generates a stable ID and omits an invalid sentAt', async () => {
   const input = 'Date: unknown\r\nFrom: sender@example.test\r\nSubject:   \r\n\r\nText';
   const mail = await parseMail(bytes(input));
   expect(mail.subject).toBe('(No Subject)');
@@ -90,6 +90,40 @@ test('generates a stable ID from the original and omits an invalid sentAt', asyn
   expect(mail.messageId).toMatch(/^[a-f0-9]{64}@generated\.invalid$/);
   expect((await parseMail(bytes(input))).messageId).toBe(mail.messageId);
   expect((await parseMail(bytes(input + '!'))).messageId).not.toBe(mail.messageId);
+});
+
+test.each(['\r\n', '\n'])('ignores delivery headers in generated IDs with %j line endings', async eol => {
+  const headers = [
+    'Date: Wed, 01 Jan 2025 12:34:56 +0900', 'From: sender@example.test', 'Subject: Retry',
+  ].join(eol);
+  const input = headers + eol + eol + 'first\n\nlast';
+  const mail = await parseMail(bytes(input));
+  const retry = await parseMail(bytes('Received: by relay.example.test' + eol + input));
+  expect(retry.messageId).toBe(mail.messageId);
+  expect((await parseMail(bytes(input.replace('first', 'changed')))).messageId).not.toBe(mail.messageId);
+  expect((await parseMail(bytes(input.replace('Retry', 'Other')))).messageId).not.toBe(mail.messageId);
+  const partial = await parseMail(bytes('Content-Type: multipart/mixed; boundary=missing' + eol + input));
+  expect(partial.needsRawEml).toBe(true);
+  expect(partial.messageId).toBe(mail.messageId);
+});
+
+test('hashes an empty body for headers without a separator', async () => {
+  const headers = 'From: sender@example.test\r\nSubject: Empty';
+  const empty = await parseMail(bytes(headers + '\r\n\r\n'));
+  expect((await parseMail(bytes(headers))).messageId).toBe(empty.messageId);
+  expect((await parseMail(bytes(headers + '\r\n'))).messageId).toBe(empty.messageId);
+});
+
+test('keeps the generated ID when a delivery header pushes the message over 8 MiB', async () => {
+  const received = encoder.encode('Received: by relay.example.test\r\n');
+  const raw = new Uint8Array(8 * 1024 * 1024 + received.length).fill(65);
+  raw.set(received);
+  encoder.encodeInto('Subject: Large retry\r\nFrom: sender@example.test\r\n\r\n', raw.subarray(received.length));
+  const first = await parseMail(raw.buffer.slice(received.length));
+  const retry = await parseMail(raw.buffer);
+  expect(first.needsRawEml).toBe(false);
+  expect(retry.needsRawEml).toBe(true);
+  expect(retry.messageId).toBe(first.messageId);
 });
 
 test('keeps quotes and signatures in escaped Markdown, excludes both from the snippet', async () => {

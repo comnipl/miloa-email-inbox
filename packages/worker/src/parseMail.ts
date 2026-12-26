@@ -28,8 +28,22 @@ const FILE_LIMIT = 256;
 const FILE_NAME_CHARS = 255;
 const encoder = new TextEncoder();
 
+function splitMessage(raw: ArrayBuffer) {
+  const bytes = new Uint8Array(raw);
+  let start = 0;
+  while (start < bytes.length) {
+    const lf = bytes.indexOf(10, start);
+    if (lf < 0) break;
+    if (lf === start || (lf === start + 1 && bytes[start] === 13)) {
+      return { headers: bytes.subarray(0, start), body: bytes.subarray(lf + 1) };
+    }
+    start = lf + 1;
+  }
+  return { headers: bytes, body: bytes.subarray(bytes.length) };
+}
+
 async function fallbackId(raw: ArrayBuffer, mail: MimeMessage): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', raw);
+  const hash = await crypto.subtle.digest('SHA-256', splitMessage(raw).body);
   const key = JSON.stringify([mail.date, mail.from, mail.subject, Array.from(new Uint8Array(hash))]);
   const digest = await crypto.subtle.digest('SHA-256', encoder.encode(key));
   const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -86,16 +100,12 @@ function files(mail: MimeMessage, cids: Set<string>, includeRawEml: boolean) {
 }
 
 async function headersOnly(raw: ArrayBuffer): Promise<MimeMessage> {
-  const prefix = new Uint8Array(raw, 0, Math.min(raw.byteLength, 64 * 1024));
-  let end = 0;
-  for (let i = 0; i < prefix.length; i++) {
-    if (prefix[i] !== 10) continue;
-    if (i === end || (i === end + 1 && prefix[end] === 13)) break;
-    end = i + 1;
-  }
+  const { headers } = splitMessage(raw);
+  const limit = 64 * 1024;
+  const end = headers.length > limit ? headers.lastIndexOf(10, limit - 1) + 1 : headers.length;
   try {
-    const headers = await PostalMime.parse(prefix.subarray(0, end), { forceRfc822Attachments: true });
-    return { ...headers, text: undefined, html: undefined, attachments: [] };
+    const mail = await PostalMime.parse(headers.subarray(0, end), { forceRfc822Attachments: true });
+    return { ...mail, text: undefined, html: undefined, attachments: [] };
   } catch {
     return { headers: [], headerLines: [], attachments: [] };
   }
