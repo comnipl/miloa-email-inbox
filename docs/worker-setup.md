@@ -253,7 +253,7 @@ Optional top-level array of literal email addresses (for example, `["inbox@examp
 - Matching against the SMTP envelope recipient is a trimmed, case-insensitive exact match only. Wildcards (`*`, `*@domain`) and `+detail` subaddressing are not expanded here.
 - When `forwardingRecipients` is omitted or empty (`[]`), account selection uses only the SMTP envelope recipient, and `FALLBACK_FORWARD_TO` forwards copies on incoming mail as usual (unless `X-Miloa-Inbox-Copy` is already present).
 - For deliveries to a listed forwarding recipient:
-  - The Worker walks headers from outermost to innermost, looking for adjacent pairs where `X-Forwarded-To` is immediately followed by `X-Forwarded-For` (`source destination`, with optional angle brackets). It continues while both `X-Forwarded-To` and the `X-Forwarded-For` destination match the current target (the SMTP envelope recipient on the outermost hop, then the previous hop's `source` on each inner hop) without stripping `+detail`.
+  - The Worker walks headers from outermost to innermost, looking for adjacent pairs where `X-Forwarded-To` is immediately followed by `X-Forwarded-For` (`source destination`, with optional angle brackets). Gmail renames an earlier hop's `X-Forwarded-For` to `X-X-Forwarded-For` when it forwards a message again, so the Worker accepts that name too. It continues while both `X-Forwarded-To` and the `X-Forwarded-For` destination match the current target (the SMTP envelope recipient on the outermost hop, then the previous hop's `source` on each inner hop) without stripping `+detail`.
   - Tracing stops at the first missing, non-adjacent, malformed, or mismatched hop (or an orphan `X-Forwarded-For`). Headers inside that break, as well as `To`, `Cc`, and `Received`, are ignored.
   - The last linked `source` address is looked up in `accounts[].recipients` using the normal four-step order above. If it matches no account (or no valid hop is found), resolution falls back to matching the SMTP envelope recipient in `accounts[].recipients`.
   - No `FALLBACK_FORWARD_TO` copy is sent.
@@ -446,7 +446,7 @@ Example delivery path for one address:
 4. Confirm that mail forwarded to `inbox@example.com` reaches the Worker. If you want copies, set `FALLBACK_FORWARD_TO` to the verified address (`me@gmail.example`).
 5. Check `GET /status`. Confirm that `gate` is `null`, `counts.queued` is `0`, and there are no unresolved `failed` messages.
 6. From an external account, send a test message to `contact@example.com` while the rule still forwards to Gmail. Confirm the entry has `Account` set to `Contact`. Record its `Thread ID`.
-7. Inspect the saved `.eml` in R2. Alternatively, set `"rawEml": "always"` before the test and download `Raw EML` from the entry. Confirm that adjacent `X-Forwarded-To` and `X-Forwarded-For` pairs link `inbox@example.com` → `me@gmail.example` → `contact@example.com`. If the records do not match, stop before changing the rule.
+7. Inspect the saved `.eml` in R2. Alternatively, set `"rawEml": "always"` before the test and download `Raw EML` from the entry. Confirm that adjacent `X-Forwarded-To` and `X-Forwarded-For` (or `X-X-Forwarded-For`) pairs link `inbox@example.com` → `me@gmail.example` → `contact@example.com`. If the records do not match, stop before changing the rule.
 
 #### Switch and verify one address
 

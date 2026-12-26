@@ -10,17 +10,20 @@ function mailbox(value: string) {
   return /^[^@*<>,;\s]+@[^@*<>,;\s]+$/.test(address) ? address.toLowerCase() : undefined;
 }
 
+// Gmail renames an earlier hop's X-Forwarded-For to X-X-Forwarded-For when it forwards the message again.
+const forwardedFor = /^(?:x-)+forwarded-for$/;
+
 function originalRecipient(headers: Header[], recipient: string) {
   const envelope = recipient.trim().toLowerCase();
   let original: string | undefined;
   for (let i = 0; i < headers.length; i++) {
     const header = headers[i]!;
-    if (header.key === 'x-forwarded-for') break;
+    if (forwardedFor.test(header.key)) break;
     if (header.key !== 'x-forwarded-to') continue;
     const destination = original ?? envelope;
     if (mailbox(header.value.trim()) !== destination) break;
     const record = headers[++i];
-    if (record?.key !== 'x-forwarded-for') break;
+    if (!record || !forwardedFor.test(record.key)) break;
     const parts = record.value.trim().split(/[ \t]+/, 3);
     if (parts.length !== 2 || mailbox(parts[1]!) !== destination) break;
     const source = mailbox(parts[0]!);

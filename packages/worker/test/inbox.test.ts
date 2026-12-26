@@ -593,7 +593,7 @@ const forwarding = {
   rules: [{ all: [{ field: 'account', op: 'equals', value: 'Contact' }], actions: [{ type: 'star' }] }],
 };
 const outer = 'X-Forwarded-To: Inbox@Example.com\r\nX-Forwarded-For: me@gmail.example inbox@example.com\r\n';
-const inner = 'X-Forwarded-To: me@gmail.example\r\nX-Forwarded-For: <Contact@example.com>\r\n <me@gmail.example>\r\n';
+const inner = 'X-Forwarded-To: me@gmail.example\r\nX-X-Forwarded-For: <Contact@example.com>\r\n <me@gmail.example>\r\n';
 const trace = outer + 'Received: by mx.example.com\r\n' + inner;
 const original = 'From: sender@example.org\r\nMessage-ID: <A@example.org>\r\nDate: 12 Mar 2025 10:00:00 +0000\r\n\r\nHello';
 
@@ -652,6 +652,8 @@ test('a forwarded parent keeps its account and thread through reimport and a dir
 
 test.each([
   ['one hop', relay, outer, 'Mailbox'],
+  ['an inner record that kept its name', relay, trace.replace('X-X-', 'X-'), 'Contact'],
+  ['renamed orphan record', relay, outer + 'X-X-Forwarded-For: contact@example.com me@gmail.example\r\n' + inner, 'Mailbox'],
   ['unrelated direct mail', mailbox, inner, 'Mailbox'],
   ['no trace', relay, 'To: contact@example.com\r\nCc: me@gmail.example\r\n', 'Relay'],
   ['wrong outer destination', relay, inner + trace, 'Relay'],
