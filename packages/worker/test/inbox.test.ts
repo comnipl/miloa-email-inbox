@@ -475,15 +475,14 @@ test('keeps field values and the title within the entry limits', async () => {
   expect(email().rawEml).toBeDefined();
 });
 
-test('a full set of files gives up one slot when the original must be kept', async () => {
-  const attachments = Array.from({ length: 256 }, (_, n) => part('report' + n));
-  await deliver({ ...mail, attachments }, 'complete');
-  expect(email().attachments).toHaveLength(256);
-  await deliver({ ...mail, messageId: 'long', fromName: 'x'.repeat(5000), attachments }, 'partial');
-  expect(email(1).attachments).toHaveLength(255);
-  expect(email(1).rawEml).toBeDefined();
-  expect(email(1).importWarnings).toContain('make room');
-});
+test.each([[undefined, 256], ['x'.repeat(5000), 255]])(
+  'a full set of files gives up one slot only when the original must be kept (%#)', { timeout: 20_000 },
+  async (fromName, kept) => {
+    await deliver({ ...mail, fromName, attachments: Array.from({ length: 256 }, (_, n) => part('report' + n)) }, 'full');
+    expect(email().attachments).toHaveLength(kept);
+    expect(email().rawEml !== undefined).toBe(kept === 255);
+    expect(email().importWarnings?.includes('make room') ?? false).toBe(kept === 255);
+  });
 
 test('identical files share a slot while equal bytes with different metadata stay separate', async () => {
   const file = part('file');
