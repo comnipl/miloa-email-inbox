@@ -36,10 +36,10 @@ interface Props {
 function PlainText({ body, open }: { body: string; open: (url: string) => void }) {
   // The Worker quotes punctuation for Markdown storage. Render the original text without interpreting markup.
   const text = body.replace(/\\([!-/:-@[-`{-~])/g, '$1');
-  const parts = text.split(/(\b(?:https?:\/\/|mailto:|tel:)[^\s<>"。、！？（）「」『』【】〈〉《》〔〕]+)/gi);
+  const parts = text.split(/(\b(?:https?:\/\/|mailto:|tel:)[^\s<>"。、！？（）［］「」『』【】〈〉《》〔〕]+)/gi);
   return <div className="plain">{parts.map((part, i) => {
     if (i % 2 === 0) return part;
-    let href = part.replace(/[.,!?;:]+$/, '');
+    let href = part;
     let parentheses = 0;
     let brackets = 0;
     for (const char of href) {
@@ -51,7 +51,7 @@ function PlainText({ body, open }: { body: string; open: (url: string) => void }
     while (href.length) {
       if (href.endsWith(')') && parentheses < 0) parentheses++;
       else if (href.endsWith(']') && brackets < 0) brackets++;
-      else break;
+      else if (!/[.,!?;:]$/.test(href)) break;
       href = href.slice(0, -1);
     }
     const url = URL.parse(href);

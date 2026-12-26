@@ -239,7 +239,8 @@ await test('account tabs retain mailbox states and plain links end at sentence b
   const host = new TestHost([
     message(1, { read: true }, {
       body: '(https://example.test/a) https://example.test/b。続き https://example.test/w_(x) ' +
-        '「https://example.test/c」 【https://example.test/d】 [https://example.test/q[x]]',
+        '「https://example.test/c」 【https://example.test/d】 [https://example.test/q[x]] ' +
+        '(see https://example.test/e.) [https://example.test/f.] ［https://example.test/g］',
     }),
     message(2, { account: 'work' }, { archived_at: 'archived' }),
   ]);
@@ -248,7 +249,8 @@ await test('account tabs retain mailbox states and plain links end at sentence b
   await outer.locator('.plain').waitFor();
   assert.deepEqual(await outer.locator('.plain .link').allTextContents(),
     ['https://example.test/a', 'https://example.test/b', 'https://example.test/w_(x)',
-      'https://example.test/c', 'https://example.test/d', 'https://example.test/q[x]']);
+      'https://example.test/c', 'https://example.test/d', 'https://example.test/q[x]',
+      'https://example.test/e', 'https://example.test/f', 'https://example.test/g']);
   await outer.getByRole('button', { name: 'work' }).click();
   await outer.getByText('No emails in Inbox').waitFor();
 });
@@ -300,4 +302,26 @@ await test('archiving from the reader preserves unrelated selections', async t =
   await outer.getByText('Email archived').waitFor();
   assert.deepEqual(host.writes, ['5']);
   assert.equal(await outer.getByRole('checkbox', { checked: true }).count(), 2);
+});
+
+await test('X reselects the same row until that row leaves the list', async t => {
+  const host = new TestHost(Array.from({ length: 8 }, (_, i) => message(i + 1, { read: true })));
+  const { outer, page } = await inbox(t, host);
+  const checkbox = (n: number) => outer.getByRole('checkbox', { name: 'Select Subject ' + n });
+  await checkbox(5).click();
+  await checkbox(5).click();
+  for (const key of ['x', 'Escape']) {
+    await page.keyboard.press('x');
+    await outer.getByText('1 selected').waitFor();
+    assert(await checkbox(5).isChecked());
+    await page.keyboard.press(key);
+    await outer.getByRole('button', { name: 'Mailbox' }).waitFor();
+  }
+  await page.keyboard.press('x');
+  await page.keyboard.press('e');
+  await outer.getByText('Email archived').waitFor();
+  assert.deepEqual(host.writes, ['5']);
+  await page.keyboard.press('x');
+  await outer.getByText('1 selected').waitFor();
+  assert(await checkbox(4).isChecked());
 });

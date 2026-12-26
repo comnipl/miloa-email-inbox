@@ -139,7 +139,7 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
         const last = lastRow.current;
         const anchor = index >= 0 ? index : list.rows.findIndex(row => row.key === last?.key);
         const position = anchor >= 0 ? anchor : last?.index ?? 0;
-        const offset = key === 'k' ? -1 : anchor >= 0 ? 1 : 0;
+        const offset = key === 'k' ? -1 : key === 'j' && anchor >= 0 ? 1 : 0;
         const nextIndex = Math.min(list.rows.length - 1, Math.max(0, position + offset));
         const next = list.rows[nextIndex];
         if (next) {
