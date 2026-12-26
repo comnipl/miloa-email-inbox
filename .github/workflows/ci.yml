@@ -23,3 +23,5 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: test -s packages/plugin/dist/email-inbox.miloaplugin
+      - run: pnpm --filter @inbox/plugin exec playwright install --with-deps chromium firefox webkit
+      - run: pnpm --filter @inbox/plugin test:browser
