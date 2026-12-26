@@ -376,7 +376,7 @@ What re-import updates and preserves:
 - Updates the entry body, `Snippet`, `HTML Body`, `Attachments`, `Inline Assets`, `Raw EML`, and `Import Warnings`. Manual edits to those parts can be overwritten.
 - Preserves `Read`, `Starred`, tags, archived state, subject, and `Thread ID`.
 - Does not restore an entry deleted in miloa.
-- Does not extend R2 retention (`rawRetentionDays` still counts from when the message first finished importing).
+- Does not reset R2 retention (`rawRetentionDays` still counts from when the message first finished importing). While a re-import is `queued` or `failed`, the original stays in R2 even past expiration for recovery or `POST /retry`; once it succeeds, the original deadline applies again and an already-expired original becomes eligible for deletion.
 
 ### Stop using the Worker
 
