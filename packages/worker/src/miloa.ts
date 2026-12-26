@@ -22,7 +22,6 @@ export class Failure extends Error {
     super(code);
   }
 
-  /** The server refused the request, so it had no effect. */
   get refused() {
     return this.status !== undefined && this.status >= 400 && this.status < 500 && this.status !== 408;
   }

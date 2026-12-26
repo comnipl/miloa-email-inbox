@@ -90,7 +90,6 @@ export async function draft(
     }
   }
   const files = () => [...html ? [html] : [], ...lists.attachments, ...lists.inlineAssets];
-  // The parser reserves a slot for the original only when it already knows the import is partial.
   if (incomplete && !parsed.needsRawEml && files().length === FILE_LIMIT) {
     (lists.inlineAssets.length ? lists.inlineAssets : lists.attachments).pop();
     omit('A file was omitted to make room for the original.');
