@@ -28,10 +28,10 @@ function participants({ email }: Header) {
 }
 
 function header({ id, title, tags, archived, email }: Mail): Header {
-  const { read, starred, receivedAt, fromName, fromAddress, to, cc, account, threadId, snippet } = email;
+  const { read, starred, receivedAt, fromName, fromAddress, to, cc, account, threadId, snippet, attachments } = email;
   return {
     id, title, tags, archived,
-    email: { read, starred, receivedAt, fromName, fromAddress, to, cc, account, threadId, snippet },
+    email: { read, starred, receivedAt, fromName, fromAddress, to, cc, account, threadId, snippet, attachments },
   };
 }
 
@@ -46,13 +46,14 @@ interface Batch {
 
 export interface List {
   batches: Batch[];
+  arrivals: Set<string>;
   loads: number;
   hasEarlier: boolean;
   seen: Set<string>;
   cursor: string | null;
 }
 
-async function complete(source: Source, rows: Row[], problems: Map<string, Problem>) {
+async function complete(source: Source, rows: Row[], problems: Map<string, Problem>, holdAfter?: string) {
   const grouped = new Map<string, Map<string, Header>>();
   const ids = new Set<string>();
   for (const row of rows) {
@@ -62,6 +63,7 @@ async function complete(source: Source, rows: Row[], problems: Map<string, Probl
   }
   if (!ids.size) return;
   for await (const entry of entries(source, summaryCriteria(source, [...ids]))) {
+    if (holdAfter && entry.created_at > holdAfter) continue;
     const mail = decode(entry, source.ids);
     if ('error' in mail) {
       const values = entry.field_values;
@@ -83,9 +85,10 @@ async function complete(source: Source, rows: Row[], problems: Map<string, Probl
 
 const WINDOW = 5;
 
-export async function loadList(source: Source, query: Query, previous?: List): Promise<List> {
+export async function loadList(source: Source, query: Query, previous?: List, holdAfter?: string): Promise<List> {
   if (previous?.cursor === null) return previous;
   const params = { ...criteria(source, query), sort: received(source.ids), limit: 50 };
+  const arrivals = new Set(previous?.arrivals);
   const seen = new Set(previous?.seen);
   const rows: Row[] = [];
   const problems = new Map<string, Problem>();
@@ -93,6 +96,10 @@ export async function loadList(source: Source, query: Query, previous?: List): P
   for (let page = 0; page < 4; page++) {
     const result: EntryPage = await source.search({ ...params, ...(cursor == null ? {} : { cursor }) });
     for (const entry of result.entries) {
+      if (holdAfter && entry.created_at > holdAfter) {
+        arrivals.add(entry.id);
+        continue;
+      }
       const mail = decode(entry, source.ids);
       if ('error' in mail) {
         problems.set(entry.id, mail);
@@ -108,20 +115,20 @@ export async function loadList(source: Source, query: Query, previous?: List): P
     cursor = result.next_cursor;
     if (cursor === null || rows.length >= 25) break;
   }
-  await complete(source, rows, problems);
+  await complete(source, rows, problems, holdAfter);
   const batches = previous?.batches ?? [];
   for (const batch of batches) {
     for (const problem of batch.problems) problems.delete(problem.id);
   }
   const next = rows.length || problems.size ? [...batches, { rows, problems: [...problems.values()] }] : batches;
   return {
-    batches: next.slice(-WINDOW), seen, cursor: cursor ?? null, loads: (previous?.loads ?? 0) + 1,
+    batches: next.slice(-WINDOW), arrivals, seen, cursor: cursor ?? null, loads: (previous?.loads ?? 0) + 1,
     hasEarlier: next.length > WINDOW || !!previous?.hasEarlier,
   };
 }
 
-export async function reloadList(source: Source, query: Query, depth: number) {
-  let list = await loadList(source, query);
-  while (list.cursor !== null && list.loads < depth) list = await loadList(source, query, list);
+export async function reloadList(source: Source, query: Query, depth: number, holdAfter?: string) {
+  let list = await loadList(source, query, undefined, holdAfter);
+  while (list.cursor !== null && list.loads < depth) list = await loadList(source, query, list, holdAfter);
   return list;
 }

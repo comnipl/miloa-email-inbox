@@ -13,6 +13,8 @@ export interface EmailContent {
 export type EmailLink = { url: string } | { scheme: string };
 export type EmailStatus = 'loading' | 'ready' | 'error';
 
+export const shortcuts = new Set(['j', 'k', 'e', '#', 's', 'u', 'x', '/', 'escape']);
+
 export const maxHeight = 32_768;
 export const imageLimits = { count: 32, perImage: 5 * 1024 ** 2, total: 16 * 1024 ** 2 };
 

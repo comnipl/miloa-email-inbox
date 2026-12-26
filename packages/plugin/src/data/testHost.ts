@@ -24,6 +24,9 @@ export function message(index: number, email: Partial<Email> = {}, entry: Partia
 }
 
 function compare(a: unknown, b: unknown, op: string) {
+  if (op === 'gte') return String(a) >= String(b);
+  if (op === 'lt') return String(a) < String(b);
+  if (op === 'not_eq') return a !== b;
   if (op === 'eq') return a === b;
   if (op === 'contains') return typeof a === 'string' && a.toLowerCase().includes(String(b).toLowerCase());
   throw new Error(op);
@@ -34,6 +37,7 @@ function matches(entry: Entry, node: FilterNode, item?: FieldValue): boolean {
     case 'and': return node.conditions.every(n => matches(entry, n));
     case 'or': return node.conditions.some(n => matches(entry, n));
     case 'has_tag': return entry.tag_ids.includes(node.tag_id);
+    case 'is_not_null': return entry.field_values[node.field_id] !== undefined;
     case 'is_null': return entry.field_values[node.field_id] === undefined;
     case 'title': return compare(entry.title, node.value, node.operator);
     case 'field': {
@@ -67,6 +71,12 @@ export class TestHost {
   private filter({ filter, archived = 'exclude' }: CountEntries) {
     return this.data.filter(e => (archived === 'include' || (archived === 'only') === (e.archived_at != null))
       && (!filter || matches(e, filter)));
+  }
+
+  async get(id: string) {
+    const entry = this.data.find(item => item.id === id);
+    if (!entry) throw new Error('entry not found');
+    return entry;
   }
 
   async count(params: CountEntries) {

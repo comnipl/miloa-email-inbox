@@ -4,7 +4,7 @@
 
 - `packages/schema` (`@inbox/schema`) defines the `Email` tag schema (`packages/schema/email-tag.json`), TypeScript types (`Email`, `WorkerConfig`, `EmailIds`), and runtime functions such as `parseWorkerConfig`, `parseEmailIds`, `encodeEmail`, and `decodeEmail`.
 - `packages/worker` (`@inbox/worker`) is the Cloudflare Email Worker that receives, stores, parses, and ingests emails into miloa (`src/index.ts` handlers and `Env`, `src/inbox.ts` Durable Object, `src/ledger.ts` SQLite ledger, `src/parseMail.ts`, `src/miloa.ts` API client), along with `config.example.json` and `wrangler.jsonc` bindings (the bucket name is a placeholder).
-- `packages/plugin` (`@inbox/plugin`) is the miloa View Plugin for reading email entries. The view is still a placeholder; `src/data` has list, thread, and search hooks.
+- `packages/plugin` (`@inbox/plugin`) is the miloa View Plugin for reading email entries. `src/Inbox.tsx` and `src/Settings.tsx` use the mailbox hooks in `src/data`. The isolated HTML renderer lives in `src/html-email`.
 - `scripts/setup-tag.ts` and `scripts/setup.ts` provide the `pnpm setup-tag` CLI that manages the `Email` tag and prints the `EmailIds` JSON mapping.
 
 ## Commands and Build Outputs
