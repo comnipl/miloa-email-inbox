@@ -426,6 +426,9 @@ test('a continuing pause alerts once, and alerts again after recovery', async ()
     await deliver(mail, 'first');
     for (let i = 0; i < 6; i++) await run(900_000);
     expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      from: 'alert@example.com', to: 'admin@example.com', subject: 'miloa email import paused',
+    }));
     fake.intercept = undefined;
     await run(900_000);
     failOnce('create', 401);
