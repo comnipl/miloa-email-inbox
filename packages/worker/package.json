@@ -1,0 +1,14 @@
+{
+  "name": "@inbox/worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --format=esm --platform=neutral --outfile=dist/worker.js"
+  },
+  "dependencies": {
+    "@inbox/schema": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "accounts": [
+    { "name": "Personal", "address": "me@example.com", "recipients": ["forward@inbox.example.com"] },
+    { "name": "Work", "address": "info@example.org", "recipients": ["*@example.org"] }
+  ],
+  "rules": [
+    {
+      "all": [{ "field": "fromAddress", "op": "domain", "value": "example.org" }],
+      "actions": [{ "type": "star" }]
+    }
+  ]
+}

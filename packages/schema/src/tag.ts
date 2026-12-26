@@ -1,0 +1,124 @@
+import type { FieldConfiguration, FieldDefinition, Tag } from '@comnipl/miloa-plugin-contract';
+import emailTag from '../email-tag.json';
+
+export type { FieldDefinition, FieldValues, Tag } from '@comnipl/miloa-plugin-contract';
+export { emailTag };
+
+export type Direction = 'Inbound' | 'Outbound';
+export type EmailField = keyof typeof emailTag.fields;
+
+export interface EmailIds {
+  tagId: string;
+  fields: Record<EmailField, string>;
+  direction: Record<Direction, string>;
+  inlineAssets: { contentId: string; file: string };
+}
+
+type Template = {
+  name: string;
+  kind: string;
+  required?: boolean;
+  variants?: string[];
+  element?: string;
+  fields?: Record<string, Template>;
+};
+
+function scalar(kind: string): FieldConfiguration {
+  switch (kind) {
+    case 'text':
+    case 'boolean':
+    case 'date_time':
+      return { kind };
+    case 'file':
+      return { kind, extensions: [] };
+    default:
+      throw new Error(`Unknown Email field kind: ${kind}`);
+  }
+}
+
+function configuration(spec: Template, newId: () => string): FieldConfiguration {
+  if (spec.variants) {
+    return {
+      kind: 'enum',
+      variants: spec.variants.map(label => ({ variant_id: newId(), label, fields: [] })),
+    };
+  }
+  if (spec.element) {
+    const element: FieldConfiguration = spec.fields
+      ? { kind: 'object', fields: completeFields(spec.fields, [], newId) }
+      : scalar(spec.element);
+    return { kind: 'array', element };
+  }
+  return scalar(spec.kind);
+}
+
+function completeFields(
+  templates: Record<string, Template>,
+  existing: readonly FieldDefinition[],
+  newId: () => string,
+): readonly FieldDefinition[] {
+  const fields = [...existing];
+  let order = Math.max(-1, ...fields.map(field => field.order));
+  for (const spec of Object.values(templates)) {
+    const index = fields.findIndex(field => field.name === spec.name);
+    const field = fields[index];
+    if (!field) {
+      fields.push({
+        field_id: newId(), name: spec.name, order: ++order, is_required: spec.required ?? false,
+        configuration: configuration(spec, newId),
+      });
+    } else if (spec.fields && field.configuration.kind === 'array' && field.configuration.element.kind === 'object') {
+      const element = field.configuration.element;
+      const nested = completeFields(spec.fields, element.fields, newId);
+      if (nested !== element.fields) {
+        fields[index] = { ...field, configuration: { kind: 'array', element: { ...element, fields: nested } } };
+      }
+    }
+  }
+  return fields.every((field, i) => field === existing[i]) ? existing : fields;
+}
+
+export function completeEmailFields(existing: readonly FieldDefinition[], newId: () => string) {
+  return completeFields(emailTag.fields, existing, newId);
+}
+
+function resolveFields<T extends Record<string, Template>>(specs: T, fields: readonly FieldDefinition[]) {
+  const ids = {} as Record<keyof T, string>;
+  for (const key in specs) {
+    const spec = specs[key]!;
+    const matches = fields.filter(field => field.name === spec.name);
+    const field = matches[0];
+    if (!field || matches.length !== 1) throw new Error(`Missing or ambiguous field: ${spec.name}`);
+    const config = field.configuration;
+    if (config.kind !== spec.kind || (config.kind === 'array' && config.element.kind !== spec.element)
+      || (spec.required && !field.is_required)) {
+      throw new Error(`Incompatible field: ${spec.name}`);
+    }
+    ids[key] = field.field_id;
+  }
+  return ids;
+}
+
+export function resolveEmailTag(tag: Pick<Tag, 'id' | 'kind' | 'fields' | 'computed'>): EmailIds {
+  if (tag.kind !== 'tag') throw new Error('Email must be a tag');
+  const fields = resolveFields(emailTag.fields, tag.fields);
+  for (const id of Object.values(fields)) {
+    if (tag.computed?.[id]) throw new Error(`Cannot write computed Email field: ${id}`);
+  }
+  const direction = tag.fields.find(field => field.field_id === fields.direction)?.configuration;
+  const assets = tag.fields.find(field => field.field_id === fields.inlineAssets)?.configuration;
+  if (direction?.kind !== 'enum' || assets?.kind !== 'array' || assets.element.kind !== 'object') {
+    throw new Error('Invalid Email schema');
+  }
+  const variantId = (label: Direction) => {
+    const variants = direction.variants.filter(variant => variant.label === label);
+    if (variants.length !== 1 || !variants[0]) throw new Error(`Missing or ambiguous Direction: ${label}`);
+    return variants[0].variant_id;
+  };
+  return {
+    tagId: tag.id,
+    fields,
+    direction: { Inbound: variantId('Inbound'), Outbound: variantId('Outbound') },
+    inlineAssets: resolveFields(emailTag.fields.inlineAssets.fields, assets.element.fields),
+  };
+}

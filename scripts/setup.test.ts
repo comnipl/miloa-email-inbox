@@ -1,0 +1,86 @@
+import { completeEmailFields, type FieldDefinition } from '@inbox/schema';
+import { afterEach, expect, test, vi } from 'vitest';
+import { setupTag } from './setup';
+
+const options = { workspaceId: 'workspace', token: 'test-token', baseUrl: 'http://localhost:8787' };
+const url = options.baseUrl + '/workspaces/workspace/tags';
+const tag = { id: 'id', kind: 'tag', name: 'Email', fields: [], revision: 'r1' };
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+test('creates once and prints stable IDs on the second run', async () => {
+  const methods: string[] = [];
+  const tags: unknown[] = [];
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    expect(path).toBe(url);
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer test-token', 'Miloa-Version': '2026-11-18' });
+    methods.push(init.method!);
+    if (init.method === 'GET') return Response.json(tags);
+    const body = JSON.parse(String(init.body));
+    expect(body.name).toBe('Email');
+    expect(body.fields).toHaveLength(20);
+    expect(body.fields).toContainEqual(expect.objectContaining({
+      name: 'Received At', configuration: { kind: 'date_time' }, is_required: true,
+    }));
+    tags.push({ ...tag, ...body });
+    return Response.json(tags[0], { status: 201 });
+  });
+  const ids = await setupTag(options);
+  expect(ids.tagId).toBe(tag.id);
+  const all = [...Object.values(ids.fields), ...Object.values(ids.inlineAssets), ...Object.values(ids.direction)];
+  expect(new Set(all).size).toBe(24);
+  for (const id of all) expect(id).toMatch(/^[0-7][0-9a-hjkmnp-tv-z]{25}$/);
+  expect(await setupTag(options)).toEqual(ids);
+  expect(methods).toEqual(['GET', 'POST', 'GET']);
+});
+
+test('appends missing fields, retaining revisions, custom fields and nested IDs', async () => {
+  const custom: FieldDefinition = {
+    name: 'Custom', field_id: 'custom', order: 80, is_required: false, configuration: { kind: 'text' },
+  };
+  const nested = { ...custom, name: 'Content ID', field_id: 'cid' };
+  const inline = {
+    ...custom, name: 'Inline Assets', field_id: 'assets', order: 2,
+    configuration: { kind: 'array', element: { kind: 'object', fields: [nested] } },
+  };
+  const current = { ...tag, name: 'Mail', fields: [inline, custom] };
+  const api = vi.fn().mockResolvedValueOnce(Response.json([current])).mockImplementationOnce((path, init) => {
+    expect(path).toBe(url + '/id');
+    expect(init.method).toBe('PATCH');
+    const { expected_revision, fields } = JSON.parse(init.body);
+    expect(expected_revision).toBe('r1');
+    expect(fields).toHaveLength(21);
+    expect(fields[1]).toEqual(custom);
+    expect(fields[2].order).toBe(81);
+    expect(fields[0].configuration.element.fields[0]).toEqual(nested);
+    return Response.json({ ...current, fields });
+  });
+  vi.stubGlobal('fetch', api);
+  const ids = await setupTag({ ...options, tagId: current.id });
+  expect(ids.fields.inlineAssets).toBe('assets');
+  expect(ids.inlineAssets.contentId).toBe('cid');
+});
+
+test('does not write when selection or the existing schema is incompatible', async () => {
+  const fields = completeEmailFields([], () => crypto.randomUUID());
+  const read = fields.find(field => field.name === 'Read')!;
+  for (const tags of [
+    [tag, tag], [{ ...tag, kind: 'folder' }], [{ ...tag, fields: [read, read] }],
+    [{ ...tag, fields: [{ ...read, configuration: { kind: 'text' } }] }],
+    [{ ...tag, fields, computed: { [read.field_id]: {} } }],
+  ]) {
+    const api = vi.fn().mockResolvedValue(Response.json(tags));
+    vi.stubGlobal('fetch', api);
+    await expect(setupTag(options)).rejects.toThrow();
+    expect(api).toHaveBeenCalledTimes(1);
+  }
+});
+
+test('surfaces a stale revision without overwriting concurrent edits', async () => {
+  const api = vi.fn()
+    .mockResolvedValueOnce(Response.json([tag]))
+    .mockResolvedValueOnce(Response.json({ error: 'tag_changed' }, { status: 409 }));
+  vi.stubGlobal('fetch', api);
+  await expect(setupTag(options)).rejects.toThrow('PATCH tags failed (HTTP 409)');
+  expect(api).toHaveBeenCalledTimes(2);
+});

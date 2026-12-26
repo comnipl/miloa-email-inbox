@@ -1,0 +1,24 @@
+{
+  "name": "miloa-email-inbox",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.29.0",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "build": "pnpm -r run build",
+    "setup-tag": "tsx scripts/setup-tag.ts"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@inbox/schema": "workspace:*",
+    "@types/node": "24.19.4",
+    "eslint": "10.16.0",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "ulid": "3.0.2",
+    "vitest": "4.1.12"
+  }
+}
