@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Page } from 'playwright';
 
-// comnipl/miloa api/src/http/pluginFrame.ts @ c681e8c
+// comnipl/miloa api/src/http/pluginFrame.ts @ 2587d22
 const watchdog = "(function(){var x=/(chrome|moz|safari-web|ms-browser)-extension:\\/\\//,s=function(m){try{parent.postMessage({type:'miloa:frame-error',message:String(m)},'*')}catch(e){}};addEventListener('error',function(e){if(x.test(String(e.filename))||(e.error&&x.test(String(e.error.stack))))return;s(e.message)});addEventListener('unhandledrejection',function(e){var r=e.reason;if(r&&x.test(String(r.stack)))return;s(r)})})()";
 const deniedFeatures = [
   'accelerometer', 'attribution-reporting', 'autoplay', 'browsing-topics', 'camera', 'compute-pressure', 'display-capture',
@@ -33,6 +33,7 @@ function frame(path: string, external: boolean) {
     `script-src ${hash(watchdog)} ${hash(code)}`,
     "style-src 'unsafe-inline'",
     'img-src data: blob:' + (external ? ' https:' : ''),
+    'media-src blob:',
     'font-src data:',
     "base-uri 'none'",
     "form-action 'none'",

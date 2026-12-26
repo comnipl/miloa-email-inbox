@@ -100,6 +100,7 @@ async function checkMovedMessage(outer: Frame) {
     <style><!-- .other{} --> p{--trailing:2}</style>
     <style><!-- .other{} --> <!-- p{--second:3} --></style>
     <style>.icon{background:url("data:image/svg+xml,<svg/>")} p{--icon:4}</style>
+    <style>@media(width<800px){p{--narrow:5}} p::after{content:"<3 -->"}</style>
     <p>Moved message</p>`);
   const frame = outer.frameLocator('iframe');
   const paragraph = frame.getByText('Moved message');
@@ -111,9 +112,10 @@ async function checkMovedMessage(outer: Frame) {
   });
   const values = await paragraph.evaluate(el => {
     const style = getComputedStyle(el);
-    return ['cell', 'trailing', 'second', 'icon'].map(key => style.getPropertyValue('--' + key).trim());
+    return ['cell', 'trailing', 'second', 'icon', 'narrow'].map(key => style.getPropertyValue('--' + key).trim());
   });
-  assert.deepEqual(values, ['1', '2', '3', '4']);
+  assert.deepEqual(values, ['1', '2', '3', '4', '5']);
+  assert.equal(await paragraph.evaluate(el => getComputedStyle(el, '::after').content), '"<3 -->"');
   await outer.getByText('ready', { exact: true }).waitFor();
   await outer.locator('textarea').fill('');
   await outer.locator('iframe').waitFor({ state: 'detached' });

@@ -59,11 +59,21 @@ function fitContent() {
   window.addEventListener('resize', measure);
 }
 
+function prepareStyle(css: string) {
+  // DOMPurify drops stylesheets with markup-like text. CSS comparisons need a literal < delimiter.
+  const tokens = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\([^"'()]*\)|<!--|-->|<(?=[/\w!])/gi;
+  return css.replace(tokens, token => {
+    if (token === '<!--' || token === '-->') return ' ';
+    if (token === '<') return '< ';
+    return token.replaceAll('<', '\\3c ');
+  });
+}
+
 function render(html: string, images: InlineImage[]) {
   const purifier = DOMPurify(window);
   purifier.addHook('uponSanitizeElement', (node, { tagName }) => {
     if (tagName === 'style' && node.textContent) {
-      node.textContent = node.textContent.replace(/<!--|-->/g, ' ').replace(/<(?=[/\w!])/g, '\\3c ');
+      node.textContent = prepareStyle(node.textContent);
     }
   });
   const clean = purifier.sanitize(html, {
