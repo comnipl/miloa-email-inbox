@@ -352,8 +352,8 @@ it('applies opposite queued edits to one message in order, even when the last on
 it('previews the next matching member only while a filtered update is pending', async () => {
   const matching = { ...thread, attachments: [ids.tagId], starred: true, snippet: 'needle' };
   const host = new TestHost([
-    message(1, matching), message(2, { ...matching, attachments: [] }),
-    message(3, { ...matching, snippet: 'other' }), message(4, matching),
+    message(1, { ...matching, snippet: '', subject: 'Needle' }), message(2, { ...matching, attachments: [] }),
+    message(3, { ...matching, snippet: 'other' }, { title: 'needle' }), message(4, matching),
   ]);
   const box = new Mailbox(host);
   const view = box.list({ unread: true, starred: true, attachments: true, text: 'needle' });

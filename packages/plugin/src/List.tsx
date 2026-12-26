@@ -2,7 +2,7 @@ import type { Tag } from '@comnipl/miloa-plugin-contract';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { Problem, Query, useMailList } from './data';
 import type { Row } from './actions';
-import { dateLabel, Icon, Label, sender, Status } from './ui';
+import { dateLabel, Icon, Label, sender, Status, subjectLabel } from './ui';
 
 export function Loading() {
   return <div className="skeleton" role="status" aria-label="Loading emails">
@@ -21,7 +21,7 @@ function Problems({ problems, open }: { problems: Problem[]; open: (id: string) 
     {expanded && <>
       <small>Some of their fields are missing or invalid. Open the entry to check it.</small>
       {problems.map(item => <button key={item.id} onClick={() => open(item.id)}>
-        <span className="clip grow">{item.title || '(No Subject)'}</span><Icon name="entry" size={14} />
+        <span className="clip grow">{subjectLabel(item.subject)}</span><Icon name="entry" size={14} />
       </button>)}
     </>}
   </div>;
@@ -49,14 +49,15 @@ function Item({ row, tags, selected, toggle, open, current, cursor }: Pick<ListP
   useEffect(() => cancel, []);
   const { latest, members, key } = row;
   const checked = selected.has(key);
+  const subject = subjectLabel(latest.email.subject);
   const active = selected.size ? checked : current === key;
   const labels = tags.filter(tag => members.some(mail => mail.tags.includes(tag.id)));
   const names = [...new Set(members.map(sender))];
   return <div className={'row' + (row.unread ? ' unread' : '') + (active ? ' active' : '')}
     data-cursor={cursor === key}>
-    <button className="check" role="checkbox" aria-checked={checked} aria-label={'Select ' + latest.title}
+    <button className="check" role="checkbox" aria-checked={checked} aria-label={'Select ' + subject}
       onClick={() => toggle(row)}><span>{checked && <Icon name="check" size={12} />}</span></button>
-    <button className="summary" aria-current={current === key} aria-label={(row.unread ? 'Unread, ' : '') + names.join(', ') + ', ' + latest.title}
+    <button className="summary" aria-current={current === key} aria-label={(row.unread ? 'Unread, ' : '') + names.join(', ') + ', ' + subject}
       onPointerDown={event => {
         held.current = false;
         if (event.pointerType === 'touch') timer.current = setTimeout(() => {
@@ -75,7 +76,7 @@ function Item({ row, tags, selected, toggle, open, current, cursor }: Pick<ListP
         {members.some(m => m.email.attachments?.length) && <Icon name="clip" size={14} />}
         <small>{dateLabel(latest.email.receivedAt)}</small>
       </span>
-      <span className="line"><span className="clip grow">{latest.title || '(No Subject)'}</span>
+      <span className="line"><span className="clip grow">{subject}</span>
         {row.starred && <Icon name="starred" size={14} />}</span>
       <span className="clip muted">{latest.email.snippet}</span>
       {!!labels.length && <span className="labels">{labels.map(tag => <Label key={tag.id} tag={tag} />)}</span>}

@@ -8,7 +8,7 @@ const ids = resolveEmailTag(tag);
 const minimal = { receivedAt: '2026-12-25T15:00:00.000Z', read: false, starred: false };
 const file = '01k9t4m6n8p0q2r4s6v8w0x2yc';
 const mail: Email = {
-  ...minimal, direction: 'Inbound', fromAddress: 'me@example.com', fromName: 'Me',
+  ...minimal, direction: 'Inbound', subject: 'Meeting 📅', fromAddress: 'me@example.com', fromName: 'Me',
   to: ['you@example.org'], cc: [], account: 'Work', starred: true, sentAt: minimal.receivedAt,
   snippet: 'hello', messageId: 'A@example.com', importWarnings: 'partial',
   inReplyTo: 'a@example.com', references: ['root@example.com', 'a@example.com'],
@@ -18,7 +18,8 @@ const mail: Email = {
 
 test('maps the whole Email schema to miloa field and variant IDs', () => {
   const values = encodeEmail(mail, ids);
-  expect(Object.keys(values)).toHaveLength(20);
+  expect(Object.keys(values)).toHaveLength(21);
+  expect(values[ids.fields.subject]).toEqual({ type: 'text', value: 'Meeting 📅' });
   expect(values[ids.fields.direction]).toEqual({
     type: 'enum', value: { variant_id: ids.direction.Inbound, field_values: {} },
   });

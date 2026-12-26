@@ -44,9 +44,9 @@ export function draft(
 
   const actions = applyRules(config.rules, parsed, identity.account);
   const tags = actions.tags.filter(tag => tag !== ids.tagId);
-  const title = text(parsed.subject);
+  const subject = text(parsed.subject);
   const email: Email = {
-    direction: 'Inbound', account: text(identity.account), threadId: identity.thread_id,
+    direction: 'Inbound', subject, account: text(identity.account), threadId: identity.thread_id,
     receivedAt: new Date(row.received_at).toISOString(), sentAt: parsed.sentAt,
     fromAddress: text(parsed.fromAddress ?? row.mail_from) || undefined, fromName: parsed.fromName && text(parsed.fromName),
     messageId: text(identity.message_id), inReplyTo: parsed.inReplyTo && text(parsed.inReplyTo),
@@ -103,7 +103,7 @@ export function draft(
       if (omitted) report.push('Files were omitted by the upload size limit.');
       if ((incomplete || omitted) && !rawEml) report.push('The original was omitted by the upload size limit.');
       return {
-        title, body, tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
+        title: subject, body, tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
         field_values: encodeEmail({
           ...fields(part => uploaded.get(part), rawEml),
           importWarnings: report.length ? fieldText(report.join('\n')) : undefined,

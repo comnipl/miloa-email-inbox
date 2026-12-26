@@ -47,7 +47,7 @@ export function Settings({ client }: { client: PluginClient }) {
         {choices.map(t => <option key={t.id} value={t.id}># {t.name}</option>)}
       </select>
       {!loading && <small role="status"><Icon name={error ? 'alert' : 'check'} size={14} />
-        {error ? problem : 'All 20 fields found. You can rename them later without breaking this view.'}
+        {error ? problem : `All ${Object.keys(emailTag.fields).length} fields found. You can rename them later without breaking this view.`}
       </small>}
     </div>
     <div>Default list

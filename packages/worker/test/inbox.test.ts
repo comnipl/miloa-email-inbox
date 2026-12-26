@@ -380,6 +380,16 @@ test.each([400, 403])('a refused tag (%i) falls back to Email and retains all ma
   expect(email().importWarnings).toBe(`Tags omitted (forbidden): ${tagId}`);
 });
 
+test('a rule tag with a competing title template leaves the subject intact', async () => {
+  const tagId = id(80);
+  settings.INBOX_CONFIG = { accounts, rules: [{ ...archive, actions: [{ type: 'addTag', tagId }] }] };
+  failOnce('create', 400, { error: 'entry_rejected', problem: { code: 'derive_conflict' } });
+  await deliver(mail, 'first');
+  expect(fake.entries).toHaveLength(1);
+  expect(fake.entries[0]).toMatchObject({ title: mail.subject, tag_ids: [ids.tagId] });
+  expect(email()).toMatchObject({ subject: mail.subject, importWarnings: `Tags omitted (derive_conflict): ${tagId}` });
+});
+
 test.each([[408, {}], [400, { error: 'entry_rejected', problem: { code: 'file_not_ready' } }]])(
   'a temporary refusal (%i) keeps the rule tags', async (code, body) => {
     const tagId = id(80);
@@ -479,6 +489,17 @@ test.each(['throw', 'abort'])('parser %s falls back to the headers and the origi
   expect(logs.join(' ')).not.toContain('private body');
 });
 
+test.each([
+  ['From: sender@example.com', '(No Subject)'],
+  ['Subject: Monthly\r\n report 📅', 'Monthly report 📅'],
+])('imports the parsed subject as both a field and the manual title (%#)', async (header, subject) => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  await receive('original', undefined, header + '\r\n\r\nbody');
+  await run();
+  expect(email().subject).toBe(subject);
+  expect(fake.entries[0]?.title).toBe(subject);
+});
+
 test('keeps field values and the title within the entry limits', async () => {
   await deliver({
     ...mail, subject: '😀'.repeat(1300), references: Array(80).fill('日'.repeat(1024)),
@@ -488,6 +509,7 @@ test('keeps field values and the title within the entry limits', async () => {
   const { title, field_values } = fake.entries[0]!;
   expect(new TextEncoder().encode(JSON.stringify(field_values)).length).toBeLessThanOrEqual(256 * 1024);
   expect(title).toBe('😀'.repeat(1024));
+  expect(email().subject).toBe(title);
   expect(email().references!.length).toBeLessThan(80);
   expect(email()).toMatchObject({ to: ['one@example.com'], cc: ['two@example.com'] });
   expect(email().attachments).toHaveLength(1);
@@ -944,6 +966,7 @@ test('updates a headers-only import by entry ID, preserving edits and the origin
   entry.archived = true;
   entry.title = 'Edited';
   entry.field_values = { ...entry.field_values,
+    [ids.fields.subject]: { type: 'text', value: 'Edited subject' },
     [ids.fields.read]: { type: 'boolean', value: true }, [ids.fields.starred]: { type: 'boolean', value: true } };
   const query = '?entry_id=' + entry.id;
   expect((await reimport(query, 'invalid')).status).toBe(401);
@@ -957,7 +980,7 @@ test('updates a headers-only import by entry ID, preserving edits and the origin
   await run(30_000);
   expect(fake.entries).toHaveLength(1);
   expect(entry).toMatchObject({ archived: true, title: 'Edited', tag_ids: [ids.tagId, id(81)], body: 'Hello' });
-  expect(email()).toMatchObject({ read: true, starred: true, rawEml: previous.rawEml,
+  expect(email()).toMatchObject({ subject: 'Edited subject', read: true, starred: true, rawEml: previous.rawEml,
     messageId: previous.messageId, threadId: previous.threadId, snippet: 'Hello' });
   expect(email().importWarnings).toBeUndefined();
   expect(email().attachments).toHaveLength(3);

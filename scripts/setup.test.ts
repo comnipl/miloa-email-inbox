@@ -18,7 +18,10 @@ test('creates once and prints stable IDs on the second run', async () => {
     if (init.method === 'GET') return Response.json(tags);
     const body = JSON.parse(String(init.body));
     expect(body.name).toBe('Email');
-    expect(body.fields).toHaveLength(20);
+    expect(body.fields).toHaveLength(21);
+    expect(body.fields[1]).toMatchObject({ name: 'Subject', order: 1, configuration: { kind: 'text' } });
+    expect(body.fields[2]).toMatchObject({ name: 'From Address', order: 2 });
+    expect(body.derives).toEqual({ title_derive: [{ t: 'field', path: [body.fields[1].field_id] }] });
     expect(body.fields).toContainEqual(expect.objectContaining({
       name: 'Received At', configuration: { kind: 'date_time' }, is_required: true,
     }));
@@ -28,7 +31,7 @@ test('creates once and prints stable IDs on the second run', async () => {
   const ids = await setupTag(options);
   expect(ids.tagId).toBe(tag.id);
   const all = [...Object.values(ids.fields), ...Object.values(ids.inlineAssets), ...Object.values(ids.direction)];
-  expect(new Set(all).size).toBe(24);
+  expect(new Set(all).size).toBe(25);
   for (const id of all) expect(id).toMatch(/^[0-7][0-9a-hjkmnp-tv-z]{25}$/);
   expect(await setupTag(options)).toEqual(ids);
   expect(methods).toEqual(['GET', 'POST', 'GET']);
@@ -49,7 +52,7 @@ test('appends missing fields, retaining revisions, custom fields and nested IDs'
     expect(init.method).toBe('PATCH');
     const { expected_revision, fields } = JSON.parse(init.body);
     expect(expected_revision).toBe('r1');
-    expect(fields).toHaveLength(21);
+    expect(fields).toHaveLength(22);
     expect(fields[1]).toEqual(custom);
     expect(fields[2].order).toBe(81);
     expect(fields[0].configuration.element.fields[0]).toEqual(nested);
@@ -92,6 +95,28 @@ function mappedTag() {
   return { current, ids: resolveEmailTag(current) };
 }
 
+test.each([{}, { title_derive: [{ t: 'text', v: 'Custom title' }] }])(
+  'inserts Subject before From Address without changing existing derives (%#)', async derives => {
+    const { current, ids } = mappedTag();
+    const original = current.fields.filter(field => field.name !== 'Subject').map((field, order) => ({ ...field, order }));
+    let stored = { ...current, fields: original, derives };
+    const methods: string[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      methods.push(init.method!);
+      if (init.method === 'GET') return Response.json([stored]);
+      const patch = JSON.parse(String(init.body));
+      expect(patch).not.toHaveProperty('derives');
+      stored = { ...stored, fields: patch.fields };
+      return Response.json(stored);
+    });
+    const result = await setupTag(options);
+    expect(stored.fields).toEqual(current.fields.map(field =>
+      field.name === 'Subject' ? { ...field, field_id: result.fields.subject } : field));
+    expect(result.fields.fromAddress).toBe(ids.fields.fromAddress);
+    expect(await setupTag(options)).toEqual(result);
+    expect(methods).toEqual(['GET', 'PATCH', 'GET']);
+  });
+
 test('uses saved IDs after tag, field, variant and inline asset renames without a write', async () => {
   const { current, ids } = mappedTag();
   const renamed = JSON.parse(JSON.stringify(current, (key, value) =>
@@ -106,6 +131,7 @@ test('uses saved IDs after tag, field, variant and inline asset renames without 
 
 test('rejects missing, malformed or duplicate IDs and stops on stale saved IDs', async () => {
   const { current, ids } = mappedTag();
+  expect(() => parseEmailIds({ ...ids, fields: { ...ids.fields, subject: undefined } })).toThrow();
   for (const read of [undefined, 'invalid', ids.fields.starred]) {
     expect(() => parseEmailIds({ ...ids, fields: { ...ids.fields, read } })).toThrow();
   }

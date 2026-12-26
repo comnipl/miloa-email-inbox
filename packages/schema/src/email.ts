@@ -18,6 +18,7 @@ const texts = v.optional(v.array(mailText));
 
 const email = v.object({
   direction: v.optional(v.picklist(['Inbound', 'Outbound'])),
+  subject: text,
   fromAddress: text,
   fromName: text,
   to: texts,

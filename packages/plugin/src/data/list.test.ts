@@ -5,8 +5,8 @@ import { readThread, type Query } from './search';
 import { ids, message, tag, TestHost } from './testHost';
 
 const rows = (list: List) => list.batches.flatMap(batch => batch.rows);
-const titles = async (host: TestHost, query: Query) =>
-  rows(await loadList(host, query)).map(row => row.latest.title);
+const subjects = async (host: TestHost, query: Query) =>
+  rows(await loadList(host, query)).map(row => row.latest.email.subject);
 
 describe('mail list', () => {
   it('keeps first match order across cursors, includes archived members and isolates accounts', async () => {
@@ -28,7 +28,7 @@ describe('mail list', () => {
     const next = await loadList(host, {}, first);
     expect(rows(next).map(r => r.latest.id)).toEqual(['7', '6', '4', '3']);
     expect(next.cursor).toBeNull();
-    expect(await titles(host, { mode: 'messages', account: 'home' })).toEqual([
+    expect(await subjects(host, { mode: 'messages', account: 'home' })).toEqual([
       'Subject 7', 'Subject 6', 'Subject 5', 'Subject 3',
     ]);
   });
@@ -76,9 +76,20 @@ describe('mail list', () => {
     const list = await loadList(host, {});
     expect(rows(list).map(r => r.latest.id)).toEqual(['4', '2', '1']);
     expect(list.batches[0]!.problems.map(p => p.id)).toEqual(['3', '5']);
+    expect(list.batches[0]!.problems.map(p => p.subject)).toEqual([undefined, 'Subject 5']);
     expect(await readThread(host, { threadId: 'x', account: 'home' })).toMatchObject([
       { id: '4', email: { starred: false } }, { id: '5', error: expect.any(Error) },
     ]);
+  });
+
+  it('searches the subject independently of the entry title', async () => {
+    const host = new TestHost([
+      message(1, { subject: 'Travel plans' }, { title: 'Custom' }),
+      message(2, { subject: 'Other' }, { title: 'Travel plans' }),
+      message(3, { subject: undefined }, { title: 'Travel plans' }),
+    ]);
+    expect(await subjects(host, { text: 'travel' })).toEqual(['Travel plans']);
+    expect(await subjects(host, { text: 'travel', in: new Set(['subject']) })).toEqual(['Travel plans']);
   });
 
   it('restricts folders and text search to Email and the view filter', async () => {
@@ -88,25 +99,25 @@ describe('mail list', () => {
       message(3, { to: ['first', 'foo'] }),
       message(4, { cc: ['foo'], starred: true }),
       message(5, { snippet: 'a foo b' }),
-      message(6, { starred: true }, { title: 'foo title', archived_at: 'archived' }),
+      message(6, { subject: 'foo subject', starred: true }, { title: 'Custom', archived_at: 'archived' }),
       message(7, { snippet: 'foo' }, { tag_ids: [] }),
       message(8, { snippet: 'foo' }, { title: 'hidden' }),
     ]);
     host.baseFilter = { kind: 'or', conditions: [
       { kind: 'title', operator: 'contains', value: 'Subject' },
-      { kind: 'title', operator: 'eq', value: 'foo title' },
+      { kind: 'title', operator: 'eq', value: 'Custom' },
     ] };
-    expect(await titles(host, { text: 'foo', folder: 'all', in: new Set(['sender', 'subject', 'snippet', 'recipient']) })).toEqual([
-      'foo title', 'Subject 5', 'Subject 4', 'Subject 3', 'Subject 2', 'Subject 1',
+    expect(await subjects(host, { text: 'foo', folder: 'all', in: new Set(['sender', 'subject', 'snippet', 'recipient']) })).toEqual([
+      'foo subject', 'Subject 5', 'Subject 4', 'Subject 3', 'Subject 2', 'Subject 1',
     ]);
-    expect(await titles(host, { text: 'foo' })).toEqual([
+    expect(await subjects(host, { text: 'foo' })).toEqual([
       'Subject 5', 'Subject 2', 'Subject 1',
     ]);
-    expect(await titles(host, { text: 'foo', in: new Set(['recipient']) })).toEqual(['Subject 4', 'Subject 3']);
-    expect(await titles(host, { text: 'foo', in: new Set(['sender']), unread: true })).toEqual(['Subject 1']);
-    expect(await titles(host, { folder: 'starred' })).toEqual(['foo title', 'Subject 4']);
-    expect(await titles(host, { folder: 'archive' })).toEqual(['foo title']);
-    expect(await titles(host, { text: 'unsearchable' })).toEqual([]);
+    expect(await subjects(host, { text: 'foo', in: new Set(['recipient']) })).toEqual(['Subject 4', 'Subject 3']);
+    expect(await subjects(host, { text: 'foo', in: new Set(['sender']), unread: true })).toEqual(['Subject 1']);
+    expect(await subjects(host, { folder: 'starred' })).toEqual(['foo subject', 'Subject 4']);
+    expect(await subjects(host, { folder: 'archive' })).toEqual(['foo subject']);
+    expect(await subjects(host, { text: 'unsearchable' })).toEqual([]);
   });
 });
 
@@ -146,8 +157,8 @@ it('combines account, mailboxes, flags, nonempty files, [since, before) and any 
     since: new Date(2000).toISOString(), before: new Date(10000).toISOString(),
     text: 'match', in: new Set(['recipient', 'sender']),
   };
-  expect(await titles(host, query)).toEqual(['Subject 3']);
-  expect(await titles(host, { ...query, folder: 'all' })).toEqual(['Subject 3', 'Subject 2']);
-  expect(await titles(host, { ...query, folder: 'starred', starred: false })).toEqual(['Subject 3', 'Subject 2']);
-  expect(await titles(host, { ...query, in: undefined })).toEqual(['Subject 9', 'Subject 3']);
+  expect(await subjects(host, query)).toEqual(['Subject 3']);
+  expect(await subjects(host, { ...query, folder: 'all' })).toEqual(['Subject 3', 'Subject 2']);
+  expect(await subjects(host, { ...query, folder: 'starred', starred: false })).toEqual(['Subject 3', 'Subject 2']);
+  expect(await subjects(host, { ...query, in: undefined })).toEqual(['Subject 9', 'Subject 3']);
 });

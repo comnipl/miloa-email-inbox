@@ -93,7 +93,23 @@ function completeFields(
 }
 
 export function completeEmailFields(existing: readonly FieldDefinition[], newId: () => string) {
-  return completeFields(emailTag.fields, existing, newId);
+  const fields = completeFields(emailTag.fields, existing, newId);
+  const from = existing.find(field => field.name === emailTag.fields.fromAddress.name);
+  if (!from || existing.some(field => field.name === emailTag.fields.subject.name)) return fields;
+  const subject = fields.find(field => field.name === emailTag.fields.subject.name)!;
+  const ordered = fields.filter(field => field !== subject).map(field =>
+    field.order >= from.order ? { ...field, order: field.order + 1 } : field);
+  ordered.splice(existing.indexOf(from), 0, { ...subject, order: from.order });
+  return ordered;
+}
+
+export function newEmailTag(newId: () => string): Pick<Tag, 'name' | 'fields' | 'derives'> {
+  const fields = completeEmailFields([], newId);
+  const subject = fields.find(field => field.name === emailTag.fields.subject.name)!;
+  return {
+    name: emailTag.name, fields,
+    derives: { title_derive: [{ t: 'field', path: [subject.field_id] }] },
+  };
 }
 
 function resolveFields<T extends Record<string, Template>>(

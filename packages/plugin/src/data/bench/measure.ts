@@ -55,7 +55,8 @@ const cases: Query[] = [
     text: 'no-such-mail', in: new Set(['recipient', 'subject']) },
   {}, { text: 'weekly' }, { text: 'saffron' }, { text: 'no-such-mail' },
   { text: 'saffron', in: new Set(['subject', 'sender', 'snippet', 'recipient']) }, { text: 'no-such-mail', in: new Set(['subject', 'sender', 'snippet', 'recipient']) },
-  { text: 'no-such-mail', in: new Set(['subject']) }, { text: 'saffron', in: new Set(['snippet']) },
+  { text: 'weekly', in: new Set(['subject']) }, { text: 'no-such-mail', in: new Set(['subject']) },
+  { text: 'saffron', in: new Set(['snippet']) },
 ];
 async function measure(query: Query) {
   const warm = await sample(query);

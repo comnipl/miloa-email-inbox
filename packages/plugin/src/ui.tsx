@@ -52,6 +52,8 @@ export function Status({ icon, title, message, children }: {
   </div>;
 }
 
+export const subjectLabel = (subject?: string) => subject || '(No Subject)';
+
 export const sender = (mail: { email: { fromName?: string; fromAddress?: string } }) =>
   mail.email.fromName || mail.email.fromAddress || 'Unknown sender';
 
