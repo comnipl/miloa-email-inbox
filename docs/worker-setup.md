@@ -363,7 +363,7 @@ Set or adjust `rawRetentionDays` in `packages/worker/config.json`, validate it, 
    - `messages`: latest 100 failed and retrying messages with `id`, `attempts`, `next_at`, `error`, and `raw_key` (no addresses or subjects).
 
 2. Decode `error` (JSON containing `stage`, `status`, and `code`):
-   - `code: "invalid_config"`: check `INBOX_CONFIG`, `EMAIL_IDS`, `MILOA_WORKSPACE_ID`, and `MILOA_TOKEN`.
+   - `code: "invalid_config"`: check `INBOX_CONFIG`, `EMAIL_IDS`, `MILOA_WORKSPACE_ID`, `MILOA_TOKEN`, and `MILOA_API_URL` if you set it.
    - `status: 401`: replace `MILOA_TOKEN` with `pnpm exec wrangler secret put MILOA_TOKEN`.
    - `stage: "schema"` with `status: 404` or `403`: the token cannot see the `Email` tag; check tag permissions.
    - `code: "schema_mismatch"`: a field on the `Email` tag was deleted or changed type.

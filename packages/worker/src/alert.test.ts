@@ -9,6 +9,7 @@ test.each([
   [new Failure('create', 'pause', 'forbidden', 403), 'permissions'],
   [new Failure('schema', 'pause', 'schema_mismatch'), 'no longer matches EMAIL_IDS'],
   [new Failure('create', 'pause', 'missing_required', 400), 'needs a person'],
+  [new Failure('put', 'pause', 'unauthorized', 401), 'needs a person'],
 ])('a pause explains its cause (%#)', (error, cause) => {
   const { subject, text } = alertMail(error, 3);
   expect(subject).toBe('miloa email import paused');
@@ -23,11 +24,20 @@ test('a rejected message says how to requeue it and does not claim a missing ori
   expect(subject).toBe('miloa email import failed: message 3');
   expect(text).toContain('Its original stays in R2.');
   expect(text).toContain('POST /retry?id=3');
-  expect(alertMail(new Failure('raw', 'reject', 'raw_missing'), 3).text).not.toContain('stays in R2');
+  const missing = alertMail(new Failure('raw', 'reject', 'raw_missing'), 3).text;
+  expect(missing).not.toContain('stays in R2');
+  expect(missing).not.toContain('POST /retry');
 });
 
 test('repeated failures say that the Worker keeps retrying', () => {
   const { subject, text } = alertMail(new Failure('create', 'retry', 'http_error', 500), 3);
   expect(subject).toBe('miloa email import retrying: message 3');
   expect(text).toContain('keeps retrying');
+});
+
+test('a repeated wait describes the whole queue instead of one message', () => {
+  const { subject, text } = alertMail(new Failure('create', 'wait', 'rate_limited', 429), 3);
+  expect(subject).toBe('miloa email import waiting');
+  expect(text).toContain('resumes automatically');
+  expect(text).not.toContain('an hour apart');
 });
