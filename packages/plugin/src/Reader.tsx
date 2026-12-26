@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type { useConversation, Mail } from './data';
 import { single, Tags, Tools, type Actions } from './actions';
 import { Body, Attachments } from './Body';
-import { dateLabel, Icon, Label, Menu, sender, Status, subjectLabel, Tool } from './ui';
+import { dateLabel, Icon, Label, Menu, sender, Status, subjectLabel, Tool, timeLabel } from './ui';
 
 interface ReaderProps {
   client: PluginClient;
@@ -65,7 +65,7 @@ function Card({ client, mail, actions, external, initial, shortcut }: Pick<Reade
     {details && <div className="addresses">
       <div>From: {email.fromAddress || name}</div><div>To: {email.to?.join(', ')}</div>
       {!!email.cc?.length && <div>Cc: {email.cc.join(', ')}</div>}
-      <div>Received: {new Date(email.receivedAt).toLocaleString('en-US', { hourCycle: 'h23' })}</div>
+      <div>Received: {new Date(email.receivedAt).toLocaleDateString('en-US')}, {timeLabel(new Date(email.receivedAt))}</div>
     </div>}
     {email.importWarnings && <div className="banner">
       <Icon name="alert" /><span className="grow"><b>Only part of this email was imported</b>

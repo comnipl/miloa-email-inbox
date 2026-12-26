@@ -53,6 +53,13 @@ await test('the list, reader and deletion dialog show the subject even with a cu
   assert.equal(await outer.getByText('Custom title').count(), 0);
 });
 
+await test('times use the 24-hour clock without padding the hour', async t => {
+  const receivedAt = new Date();
+  receivedAt.setHours(0, 5, 0, 0);
+  const { outer } = await inbox(t, new TestHost([message(1, { receivedAt: receivedAt.toISOString() })]));
+  await outer.locator('.summary').getByText('0:05', { exact: true }).waitFor();
+});
+
 await test('only opened HTML is rendered and only readable messages are marked read', async t => {
   const threadId = 'conversation';
   const host = new TestHost([
