@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { parseEmailIds, parseWorkerConfig, type EmailIds, type WorkerConfig } from '@inbox/schema';
+import { alertMail } from './alert';
 import { draft, hashed } from './entry';
 import type { Env } from './index';
 import { Ledger, type Mail, type Receipt } from './ledger';
@@ -253,7 +254,7 @@ export class Inbox extends DurableObject<Env> {
     if (!ALERT_EMAIL || !ALERT_FROM || !ALERT_TO || Date.now() - (kv.get<number>('alert') ?? 0) < 60 * minute) return;
     kv.put('alert', Date.now());
     try {
-      await ALERT_EMAIL.send({ from: ALERT_FROM, to: ALERT_TO, subject: 'Inbox import failure', text: report });
+      await ALERT_EMAIL.send({ from: ALERT_FROM, to: ALERT_TO, ...alertMail(error, row?.id) });
     } catch {
       console.error(JSON.stringify({ stage: 'alert', code: 'send_failed' }));
     }
