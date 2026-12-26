@@ -1,4 +1,6 @@
-import type { Email } from '@inbox/schema';
+import { cleanMailText, normalizeMessageId, type Email } from '@inbox/schema';
+import PostalMime, { type Address, type Attachment, type Email as MimeMessage } from 'postal-mime';
+import { mailText } from './mailText';
 
 export interface MailPart {
   filename: string;
@@ -7,8 +9,9 @@ export interface MailPart {
 }
 
 export interface ParsedMail extends Pick<Email,
-  'fromAddress' | 'fromName' | 'to' | 'cc' | 'sentAt' | 'messageId' | 'inReplyTo' | 'references'
+  'fromAddress' | 'fromName' | 'to' | 'cc' | 'sentAt' | 'inReplyTo' | 'references'
 > {
+  messageId: string;
   subject: string;
   body: string;
   snippet: string;
@@ -16,8 +19,142 @@ export interface ParsedMail extends Pick<Email,
   attachments: MailPart[];
   inlineAssets: (MailPart & { contentId: string })[];
   warnings: string[];
+  /** Include the original in Raw EML. Its file slot is already reserved. */
+  needsRawEml: boolean;
 }
 
-export const parseMail: (raw: ArrayBuffer) => Promise<ParsedMail> = async () => {
-  throw new Error('parseMail is not implemented');
-};
+const MAX_MIME_MIB = 8;
+const FILE_LIMIT = 256;
+const FILE_NAME_CHARS = 255;
+const encoder = new TextEncoder();
+
+function splitMessage(raw: ArrayBuffer) {
+  const bytes = new Uint8Array(raw);
+  let start = 0;
+  while (start < bytes.length) {
+    const lf = bytes.indexOf(10, start);
+    if (lf < 0) break;
+    if (lf === start || (lf === start + 1 && bytes[start] === 13)) {
+      return { headers: bytes.subarray(0, start), body: bytes.subarray(lf + 1) };
+    }
+    start = lf + 1;
+  }
+  return { headers: bytes, body: bytes.subarray(bytes.length) };
+}
+
+async function fallbackId(raw: ArrayBuffer, mail: MimeMessage): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', splitMessage(raw).body);
+  const key = JSON.stringify([mail.date, mail.from, mail.subject, Array.from(new Uint8Array(hash))]);
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(key));
+  const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+  return `${hex}@generated.invalid`;
+}
+
+function addresses(list: Address[] = []): string[] {
+  return list.flatMap(address => address.group ?? [address])
+    .map(mailbox => cleanMailText(mailbox.address)).filter(Boolean);
+}
+
+function mailId(value = '') {
+  return normalizeMessageId(cleanMailText(value));
+}
+
+function ids(value = ''): string[] {
+  const candidates = value.match(/<[^<>]+>/g) ?? value.split(/\s+/);
+  return candidates.map(mailId).filter(id => id !== undefined);
+}
+
+function asPart(attachment: Attachment): MailPart {
+  const { content, mimeType, filename } = attachment;
+  const name = cleanMailText(filename?.trim() || (mimeType === 'message/rfc822' ? 'message.eml' : 'attachment'));
+  const chars = Array.from(name);
+  if (chars.length > FILE_NAME_CHARS) {
+    const dot = chars.lastIndexOf('.');
+    const suffix = dot > 0 && chars.length - dot < FILE_NAME_CHARS ? chars.length - dot : 0;
+    chars.splice(FILE_NAME_CHARS - suffix, chars.length - FILE_NAME_CHARS);
+  }
+  return {
+    filename: chars.join(''),
+    contentType: mimeType.length <= 255 && /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(mimeType)
+      ? mimeType : 'application/octet-stream',
+    bytes: typeof content === 'string' ? encoder.encode(content) : new Uint8Array(content),
+  };
+}
+
+function files(mail: MimeMessage, cids: Set<string>, includeRawEml: boolean) {
+  const attachments: MailPart[] = [];
+  const inlineAssets: ParsedMail['inlineAssets'] = [];
+  for (const attachment of mail.attachments) {
+    const part = asPart(attachment);
+    const contentId = mailId(attachment.contentId);
+    if (part.contentType.startsWith('image/') && contentId && cids.has(contentId)) {
+      inlineAssets.push({ ...part, contentId });
+    } else {
+      attachments.push(part);
+    }
+  }
+
+  const count = attachments.length + inlineAssets.length;
+  const slots = FILE_LIMIT - Number(Boolean(mail.html));
+  const needsRawEml = includeRawEml || count > slots;
+  const available = slots - Number(needsRawEml);
+  attachments.splice(available);
+  inlineAssets.splice(available - attachments.length);
+  return { attachments, inlineAssets, needsRawEml, omitted: count - attachments.length - inlineAssets.length };
+}
+
+async function headersOnly(raw: ArrayBuffer): Promise<MimeMessage> {
+  const { headers } = splitMessage(raw);
+  // postal-mime charges at least 64 bytes per header line against its 2 MiB limit.
+  let remaining = 2 * 1024 * 1024;
+  let end = 0;
+  while (end < headers.length) {
+    const lf = headers.indexOf(10, end);
+    let lineEnd = lf < 0 ? headers.length : lf;
+    while (lineEnd > end && headers[lineEnd - 1] === 13) lineEnd--;
+    remaining -= Math.max(64, lineEnd - end);
+    if (remaining < 0) break;
+    end = lf < 0 ? headers.length : lf + 1;
+  }
+  try {
+    const mail = await PostalMime.parse(headers.subarray(0, end), { forceRfc822Attachments: true });
+    return { ...mail, text: undefined, html: undefined, attachments: [] };
+  } catch {
+    return { headers: [], headerLines: [], attachments: [] };
+  }
+}
+
+async function readMime(raw: ArrayBuffer) {
+  if (raw.byteLength > MAX_MIME_MIB * 1024 * 1024) {
+    return { mail: await headersOnly(raw), warning: `Message exceeds ${MAX_MIME_MIB} MiB. Only headers were imported.` };
+  }
+  const parser = new PostalMime({ forceRfc822Attachments: true });
+  const mail = await parser.parse(raw).catch(() => undefined);
+  if (mail?.headers.length && !parser.invalidMultipart) return { mail };
+  return { mail: await headersOnly(raw), warning: 'Could not parse MIME content. Only headers were imported.' };
+}
+
+export async function parseMail(raw: ArrayBuffer, { includeRawEml = false } = {}): Promise<ParsedMail> {
+  const { mail, warning } = await readMime(raw);
+  const warnings = warning ? [warning] : [];
+  const { body, snippet, cids } = mailText(mail.text, mail.html);
+  const { attachments, inlineAssets, needsRawEml, omitted } = files(mail, cids, includeRawEml || Boolean(warning));
+  if (omitted) warnings.push(`File limit of ${FILE_LIMIT} reached. Omitted ${omitted}.`);
+
+  const date = new Date(mail.date ?? '');
+  const sentAt = date.getUTCFullYear() >= 1 && date.getUTCFullYear() <= 9999 ? date.toISOString() : undefined;
+  if (mail.date !== undefined && !sentAt) warnings.push('Invalid Date header.');
+  const from = mail.from?.group?.[0] ?? mail.from;
+  return {
+    subject: cleanMailText(mail.subject?.trim() || '(No Subject)'),
+    fromAddress: from?.address ? cleanMailText(from.address) : undefined,
+    fromName: from?.name ? cleanMailText(from.name) : undefined,
+    to: addresses(mail.to),
+    cc: addresses(mail.cc),
+    sentAt,
+    messageId: mailId(mail.messageId) ?? await fallbackId(raw, mail),
+    inReplyTo: ids(mail.inReplyTo)[0],
+    references: ids(mail.references),
+    body, snippet, html: mail.html, attachments, inlineAssets, needsRawEml, warnings,
+  };
+}

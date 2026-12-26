@@ -1,0 +1,92 @@
+diff --git a/dist/cjs/decode-strings.js b/dist/cjs/decode-strings.js
+index 40c59f60c85570578ec39347f401ddea87e6c3e3..ad8d187ebaf94ff8184539010a26ec9df7d54370 100644
+--- a/dist/cjs/decode-strings.js
++++ b/dist/cjs/decode-strings.js
+@@ -81,6 +81,7 @@ const charsetAliases = new Map([
+     // cp50222 uses) decode to replacement characters, but the Japanese text around them
+     // still comes out right.
+     ['iso2022jp', 'iso-2022-jp'],
++    ['iso2022jpms', 'iso-2022-jp'],
+     ['iso2022jp1', 'iso-2022-jp'],
+     ['iso2022jp2', 'iso-2022-jp'],
+     ['junet', 'iso-2022-jp'],
+diff --git a/dist/cjs/mime-node.js b/dist/cjs/mime-node.js
+index 74155be3ee2b09e9d0440d9adfef7e0a35c2bc66..763de49ddd7988f9a728b02fb981b8c9a9681876 100644
+--- a/dist/cjs/mime-node.js
++++ b/dist/cjs/mime-node.js
+@@ -135,6 +135,9 @@ class MimeNode {
+         }
+         // remove self from boundary listing
+         this.postalMime.boundaries.remove(this);
++        if (this.contentType.multipart && !this.childNodes.length) {
++            this.postalMime.invalidMultipart = true;
++        }
+         await this.finalizeChildNodes(boundaryEnded);
+         this.content = this.contentDecoder ? await this.contentDecoder.finalize(boundaryEnded) : null;
+         // The decoder buffers every body line it received, so keeping it around
+@@ -586,6 +589,7 @@ class MimeNode {
+             boundary = '';
+         }
+         if (this.contentType.multipart && !boundary) {
++            this.postalMime.invalidMultipart = true;
+             // A multipart without the boundary RFC 2046 5.1.1 requires, or with one it does
+             // not allow, has no parts to find, and its body used to be dropped without a
+             // trace. RFC 2045 5.2 recommends reading an invalid Content-Type as plain text,
+diff --git a/dist/cjs/postal-mime.d.ts b/dist/cjs/postal-mime.d.ts
+index c87bf3350b1a28149e8f7d05b3ede62393d445fe..7a18991ebc84ed241fa26c2ad0b26ea9cb8fea60 100644
+--- a/dist/cjs/postal-mime.d.ts
++++ b/dist/cjs/postal-mime.d.ts
+@@ -3,6 +3,7 @@
+ // the named exports and the types as a namespace.
+ import type { Email, PostalMimeOptions, RawEmail } from './types.js';
+ declare class PostalMime {
++    readonly invalidMultipart?: true;
+     /**
+      * Parses a raw email message
+      *
+diff --git a/dist/esm/decode-strings.js b/dist/esm/decode-strings.js
+index 7108f8d81519aca5639d2e9e2ee4774aab28c0cc..264d17e846f8d1d1ff4dbc588801d46fea20eae5 100644
+--- a/dist/esm/decode-strings.js
++++ b/dist/esm/decode-strings.js
+@@ -63,6 +63,7 @@ const charsetAliases = new Map([
+     // cp50222 uses) decode to replacement characters, but the Japanese text around them
+     // still comes out right.
+     ['iso2022jp', 'iso-2022-jp'],
++    ['iso2022jpms', 'iso-2022-jp'],
+     ['iso2022jp1', 'iso-2022-jp'],
+     ['iso2022jp2', 'iso-2022-jp'],
+     ['junet', 'iso-2022-jp'],
+diff --git a/dist/esm/mime-node.js b/dist/esm/mime-node.js
+index 59c5fd195d6e58276e6957816d0653a8f7866ace..c78a4d0b194d9c6bf6e2412c262941782ec55a1b 100644
+--- a/dist/esm/mime-node.js
++++ b/dist/esm/mime-node.js
+@@ -130,6 +130,9 @@ export default class MimeNode {
+         }
+         // remove self from boundary listing
+         this.postalMime.boundaries.remove(this);
++        if (this.contentType.multipart && !this.childNodes.length) {
++            this.postalMime.invalidMultipart = true;
++        }
+         await this.finalizeChildNodes(boundaryEnded);
+         this.content = this.contentDecoder ? await this.contentDecoder.finalize(boundaryEnded) : null;
+         // The decoder buffers every body line it received, so keeping it around
+@@ -581,6 +584,7 @@ export default class MimeNode {
+             boundary = '';
+         }
+         if (this.contentType.multipart && !boundary) {
++            this.postalMime.invalidMultipart = true;
+             // A multipart without the boundary RFC 2046 5.1.1 requires, or with one it does
+             // not allow, has no parts to find, and its body used to be dropped without a
+             // trace. RFC 2045 5.2 recommends reading an invalid Content-Type as plain text,
+diff --git a/dist/esm/postal-mime.d.ts b/dist/esm/postal-mime.d.ts
+index 23b0d5665f19de64417e00ae521b8fb9ded48f84..2ff14b905d3d192356f85240a1ee1981492b0d72 100644
+--- a/dist/esm/postal-mime.d.ts
++++ b/dist/esm/postal-mime.d.ts
+@@ -5,6 +5,7 @@ export { addressParser, decodeWords };
+ export type { Address, AddressGroup, AddressParserOptions, Attachment, AttachmentDisposition, AttachmentEncoding, Email, Header, HeaderLine, Mailbox, Otp, PostalMimeOptions, RawEmail } from './types.js';
+ export type { ErrorCode, PostalMimeError } from './errors.js';
+ export default class PostalMime {
++    readonly invalidMultipart?: true;
+     /**
+      * Parses a raw email message
+      *
