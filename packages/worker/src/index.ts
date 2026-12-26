@@ -1,3 +1,5 @@
+import { parseWorkerConfig } from '@inbox/schema';
+import { receivesForwards } from './forwarding';
 import type { Inbox } from './inbox';
 import { errorName } from './miloa';
 
@@ -20,6 +22,25 @@ export interface Env {
 
 function digest(value: string) {
   return crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+}
+
+const copyHeader = 'X-Miloa-Inbox-Copy';
+
+async function forwardCopy(message: ForwardableEmailMessage, env: Env) {
+  if (!env.FALLBACK_FORWARD_TO || message.headers.has(copyHeader)) return;
+  try {
+    const value = env.INBOX_CONFIG;
+    const config = parseWorkerConfig(typeof value === 'string' ? JSON.parse(value) : value);
+    if (receivesForwards(config, message.to)) return;
+  } catch {
+    console.error(JSON.stringify({ stage: 'forward', code: 'invalid_config' }));
+    return;
+  }
+  try {
+    await message.forward(env.FALLBACK_FORWARD_TO, new Headers({ [copyHeader]: '1' }));
+  } catch {
+    console.error(JSON.stringify({ stage: 'forward', code: 'forward_failed' }));
+  }
 }
 
 export default {
@@ -49,13 +70,7 @@ export default {
       console.error(JSON.stringify({ stage, code: errorName(error) }));
       throw new Error('ingest_failed', { cause: error });
     } finally {
-      if (env.FALLBACK_FORWARD_TO) {
-        try {
-          await message.forward(env.FALLBACK_FORWARD_TO);
-        } catch {
-          console.error(JSON.stringify({ stage: 'forward', code: 'forward_failed' }));
-        }
-      }
+      await forwardCopy(message, env);
     }
   },
 

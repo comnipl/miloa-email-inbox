@@ -29,6 +29,7 @@ const rule = v.strictObject({
   actions: v.pipe(v.array(action), v.nonEmpty()),
 });
 const workerConfig = v.strictObject({
+  forwardingRecipients: v.optional(v.array(v.pipe(address, v.toLowerCase()))),
   accounts: v.pipe(
     v.array(account),
     v.nonEmpty(),

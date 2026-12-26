@@ -16,7 +16,7 @@ const accounts = [
 const archive = { all: [{ field: 'account', op: 'exists' }], actions: [{ type: 'archive' }] };
 const mail: ParsedMail = {
   subject: 'private subject', fromAddress: 'sender@example.com', body: 'private body', snippet: 'snippet',
-  messageId: 'message', attachments: [], inlineAssets: [], warnings: [], needsRawEml: false,
+  messageId: 'message', headers: [], attachments: [], inlineAssets: [], warnings: [], needsRawEml: false,
 };
 const part = (filename: string) => ({ filename, contentType: 'text/plain', bytes: new TextEncoder().encode(filename) });
 const rich = {
@@ -558,6 +558,163 @@ test('retention deletes only completed and duplicate originals', async () => {
   expect((await status()).counts).toEqual({ done: 1, duplicate: 1, failed: 1, queued: 1 });
 });
 
+const relay = 'inbox@example.com';
+const mailbox = 'me@gmail.example';
+const contact = 'contact@example.com';
+const forwarding = {
+  forwardingRecipients: [relay],
+  accounts: [
+    { name: 'Contact', address: contact, recipients: [contact] },
+    { name: 'Mailbox', address: mailbox, recipients: [mailbox] },
+    { name: 'Relay', address: relay, recipients: [relay] },
+  ],
+  rules: [{ all: [{ field: 'account', op: 'equals', value: 'Contact' }], actions: [{ type: 'star' }] }],
+};
+const outer = 'X-Forwarded-To: Inbox@Example.com\r\nX-Forwarded-For: me@gmail.example inbox@example.com\r\n';
+const inner = 'X-Forwarded-To: me@gmail.example\r\nX-Forwarded-For: <Contact@example.com>\r\n <me@gmail.example>\r\n';
+const trace = outer + 'Received: by mx.example.com\r\n' + inner;
+const original = 'From: sender@example.org\r\nMessage-ID: <A@example.org>\r\nDate: 12 Mar 2025 10:00:00 +0000\r\n\r\nHello';
+
+for (const first of ['direct', 'forwarded']) {
+  test.each(['done', 'creating', 'failed'])('deduplicates both routes with ' + first + ' first (%s)', async stage => {
+    vi.mocked(parseMail).mockImplementation(parseReal);
+    settings.INBOX_CONFIG = forwarding;
+    const direct = () => receive('direct', contact, original);
+    const forwarded = () => receive('forwarded', relay, trace + original);
+    const start = first === 'direct' ? direct : forwarded;
+    const second = first === 'direct' ? forwarded : direct;
+    if (stage === 'creating') {
+      fake.boundary = async (side, call) => {
+        if (side === 'before' && call === 'create') await second();
+      };
+    }
+    if (stage === 'failed') failOnce('create', 413);
+    await start();
+    await run();
+    if (stage !== 'creating') await second();
+    await run();
+    expect((await status()).counts.duplicate).toBe(1);
+    if (stage === 'failed') {
+      expect((await status()).counts.failed).toBe(1);
+      expect(fake.entries).toHaveLength(0);
+      settings.INBOX_CONFIG = { accounts, rules: [] };
+      expect(await stub().retry()).toBe(1);
+      await run();
+    }
+    expect(fake.entries).toHaveLength(1);
+    expect(email().account).toBe('Contact');
+    expect(email().importWarnings).toBeUndefined();
+    if (stage === 'done') expect(email().starred).toBe(true);
+  });
+}
+
+test('a forwarded parent keeps its account and thread through reimport and a direct reply', async () => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  settings.INBOX_CONFIG = forwarding;
+  await receive('parent', relay, trace + original);
+  await run();
+  const parent = email();
+  expect(parent.account).toBe('Contact');
+  settings.INBOX_CONFIG = { accounts, rules: [] };
+  expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
+  await run();
+  expect(email()).toMatchObject({ account: 'Contact', threadId: parent.threadId });
+  settings.INBOX_CONFIG = forwarding;
+  await receive('direct', contact, original);
+  await run();
+  expect((await status()).counts.duplicate).toBe(1);
+  await receive('reply', contact, 'In-Reply-To: <A@example.org>\r\nMessage-ID: <B@example.org>\r\n\r\nHi');
+  await run();
+  expect(email(1)).toMatchObject({ account: 'Contact', threadId: parent.threadId });
+});
+
+test.each([
+  ['one hop', relay, outer, 'Mailbox'],
+  ['unrelated direct mail', mailbox, inner, 'Mailbox'],
+  ['no trace', relay, 'To: contact@example.com\r\nCc: me@gmail.example\r\n', 'Relay'],
+  ['wrong outer destination', relay, inner + trace, 'Relay'],
+  ['wrong inner destination', relay, outer + outer + inner, 'Mailbox'],
+  ['inconsistent pair', relay, outer.replace('me@gmail.example inbox', 'me@gmail.example other') + trace, 'Relay'],
+  ['missing pair', relay, 'X-Forwarded-To: inbox@example.com\r\n' + trace, 'Relay'],
+  ['multiple sources', relay, outer.replace('me@', 'contact@example.com me@') + trace, 'Relay'],
+  ['orphan record', relay, 'X-Forwarded-For: me@gmail.example inbox@example.com\r\n' + trace, 'Relay'],
+  ['unknown source', relay, trace.replace('Contact@', 'Other@'), 'Relay'],
+  ['plus address', relay, trace.replace('Contact@', 'contact+news@'), 'Contact'],
+])('resolves a delivery with %s', async (_, to, headers, expected) => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  settings.INBOX_CONFIG = forwarding;
+  await receive('mail', to, headers + original);
+  await run();
+  expect(email().account).toBe(expected);
+});
+
+test('without forwarding recipients even an intact trace uses the envelope', async () => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  settings.INBOX_CONFIG = { accounts: forwarding.accounts, rules: [] };
+  await receive('mail', relay, trace + original);
+  await run();
+  expect(email().account).toBe('Relay');
+});
+
+test('a matched account named after the relay does not get an unmatched warning', async () => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  settings.INBOX_CONFIG = { ...forwarding, accounts: [{ name: relay, address: contact, recipients: [contact] }] };
+  await receive('mail', relay, trace + original);
+  await run();
+  expect(email().account).toBe(relay);
+  expect(email().importWarnings).toBeUndefined();
+  await receive('unmatched', relay, 'Message-ID: <B@example.org>\r\n\r\nHi');
+  await run();
+  expect(email(1).importWarnings).toBe('No account matched the recipient.');
+});
+
+test('resolves the same account on a headers-only import', async () => {
+  vi.mocked(parseMail).mockImplementation(raw => parseReal(raw, { headersOnly: true }));
+  settings.INBOX_CONFIG = forwarding;
+  await receive('mail', relay.toUpperCase(), trace + original);
+  await run();
+  expect(email()).toMatchObject({ account: 'Contact', importWarnings: 'Only headers were imported.' });
+});
+
+function incoming(to: string, headers = new Headers()) {
+  const raw = new Blob([original]);
+  return {
+    raw: raw.stream(), rawSize: raw.size, headers, canBeForwarded: true, from: 'sender@example.org', to,
+    setReject: vi.fn(), forward: vi.fn<ForwardableEmailMessage['forward']>(), reply: vi.fn(),
+  };
+}
+
+test('only direct delivery sends a copy, including when the return route is misconfigured', async () => {
+  const env = { ...settings, INBOX_CONFIG: JSON.stringify(forwarding), FALLBACK_FORWARD_TO: mailbox };
+  const direct = incoming(contact);
+  await worker.email(direct, env);
+  expect(direct.forward).toHaveBeenCalledTimes(1);
+  const [to, marker] = direct.forward.mock.calls[0]!;
+  expect(to).toBe(mailbox);
+  expect(marker?.get('X-Miloa-Inbox-Copy')).toBe('1');
+  const returned = incoming(relay.toUpperCase());
+  await worker.email(returned, env);
+  expect(returned.forward).not.toHaveBeenCalled();
+  const marked = incoming(relay, marker);
+  await worker.email(marked, { ...env, INBOX_CONFIG: settings.INBOX_CONFIG });
+  expect(marked.forward).not.toHaveBeenCalled();
+  expect((await status()).counts.queued).toBe(3);
+});
+
+test.each(['{', '{}', undefined])('an unreadable configuration (%s) keeps the original without forwarding', async value => {
+  settings.INBOX_CONFIG = value;
+  const message = incoming(contact);
+  await worker.email(message, { ...settings, FALLBACK_FORWARD_TO: mailbox });
+  expect(message.forward).not.toHaveBeenCalled();
+  const { objects } = await settings.RAW.list();
+  expect(await (await settings.RAW.get(objects[0]!.key))?.text()).toBe(original);
+  await run();
+  expect(await status()).toMatchObject({ gate: { kind: 'pause' }, counts: { queued: 1 } });
+  settings.INBOX_CONFIG = forwarding;
+  await run(900_000);
+  expect(email().account).toBe('Contact');
+});
+
 for (const failure of ['none', 'R2', 'register']) {
   test.each([true, false])('receipt failure ' + failure + ', forwarding succeeds %s', async success => {
     const forward = vi.fn(async () => {
@@ -573,10 +730,11 @@ for (const failure of ['none', 'R2', 'register']) {
     if (failure === 'register') {
       vi.spyOn(Inbox.prototype, 'register').mockRejectedValue(new Error('RPC unavailable'));
     }
-    const result = worker.email(message, { ...settings, INBOX_CONFIG: '{', FALLBACK_FORWARD_TO: 'backup@example.com' });
+    const result = worker.email(message, { ...settings, FALLBACK_FORWARD_TO: 'backup@example.com' });
     if (failure === 'none') await result;
     else await expect(result).rejects.toThrow('ingest_failed');
-    expect(forward).toHaveBeenCalledWith('backup@example.com');
+    expect(forward).toHaveBeenCalledWith('backup@example.com', expect.any(Headers));
+    expect(logs.some(line => line.includes('forward_failed'))).toBe(!success);
     expect(message.setReject).not.toHaveBeenCalled();
     expect(logs.join(' ')).not.toContain('private body');
     const files = await settings.RAW.list({ prefix: 'raw/' });
@@ -738,9 +896,11 @@ function largeMessage() {
 test('imports a large message and sends each decoded file intact', async () => {
   fake.maxSize = 25 * 1024 * 1024;
   vi.mocked(parseMail).mockImplementation(parseReal);
-  await receive('large', undefined, largeMessage());
+  settings.INBOX_CONFIG = forwarding;
+  await receive('large', relay, trace + largeMessage());
   await run();
   const result = email();
+  expect(result.account).toBe('Contact');
   expect(fake.entries[0]?.body).toBe('Hello');
   expect(result.snippet).toBe('Hello');
   expect(result.importWarnings).toBeUndefined();
