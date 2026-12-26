@@ -112,6 +112,13 @@ await test('keyboard actions follow the open row after selection and keep its po
 
 await test('a filtered-out message stays live and a workspace denial has a specific reason', async t => {
   const host = new TestHost([message(1, { read: true, starred: true })]);
+  const update = host.update.bind(host);
+  let saved!: () => void;
+  const restored = new Promise<void>(resolve => { saved = resolve; });
+  host.update = async (id, patch) => {
+    await update(id, patch);
+    if (host.writes.length === 2) saved();
+  };
   const { outer, page } = await inbox(t, host);
   const button = (name: string) => outer.getByRole('button', { name, exact: true });
   await button('Messages').click();
@@ -123,6 +130,8 @@ await test('a filtered-out message stays live and a workspace denial has a speci
   await button('Star email').waitFor();
   await page.keyboard.press('s');
   await outer.locator('.summary').getByText('Subject 1').waitFor();
+  await restored;
+  assert.deepEqual(host.writes, ['1', '1']);
   assert.equal(host.data[0]?.field_values[ids.fields.starred]?.value, true);
   host.beforeWrite = async () => { throw new Error('insufficient permission'); };
   await button('Archive').click();
