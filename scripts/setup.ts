@@ -1,4 +1,4 @@
-import { completeEmailFields, emailTag, resolveEmailTag, type EmailIds, type Tag } from '@inbox/schema';
+import { completeEmailFields, emailTag, newEmailTag, resolveEmailTag, type EmailIds, type Tag } from '@inbox/schema';
 import { ulid } from 'ulid';
 
 interface SetupOptions {
@@ -35,10 +35,9 @@ export async function setupTag({
   const current = matches[0];
   if (!current && tagId) throw new Error('MILOA_TAG_ID not found');
   if (current && savedIds) return resolveEmailTag(current, savedIds);
-  const fields = completeEmailFields(current?.fields ?? [], () => ulid().toLowerCase());
-  if (!current) {
-    return resolveEmailTag(await request<Tag>('POST', '', { name: emailTag.name, fields }));
-  }
+  const newId = () => ulid().toLowerCase();
+  if (!current) return resolveEmailTag(await request<Tag>('POST', '', newEmailTag(newId)));
+  const fields = completeEmailFields(current.fields, newId);
   const ids = resolveEmailTag({ ...current, fields });
   if (fields === current.fields) return ids;
   const saved = await request<Tag>('PATCH', '/' + current.id, {

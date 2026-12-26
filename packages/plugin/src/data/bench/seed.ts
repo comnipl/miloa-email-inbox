@@ -1,12 +1,10 @@
-import { completeEmailFields, emailTag, encodeEmail, resolveEmailTag, type Tag } from '@inbox/schema';
+import { encodeEmail, newEmailTag, resolveEmailTag, type Tag } from '@inbox/schema';
 import { localApi, newId } from './local';
 
 const workspace = newId();
 const request = await localApi(workspace);
 await request('/__test/workspaces/:ws/fixture/setup', { kinds: 1 });
-const tag = await request<Tag>('/workspaces/:ws/tags', {
-  name: emailTag.name, fields: completeEmailFields([], newId),
-});
+const tag = await request<Tag>('/workspaces/:ws/tags', newEmailTag(newId));
 const ids = resolveEmailTag(tag);
 
 const link = await request<{ file_id: string; url: string; token: string }>('/workspaces/:ws/files/upload-links', {
@@ -22,7 +20,9 @@ function synthetic(i: number) {
   const thread = Math.floor(i / 8);
   const marker = i % 10_000 === 1 ? 'saffron ' : '';
   const body = (marker + '来週の打ち合わせに関する連絡です。'.repeat(80)).slice(0, 1024);
+  const title = `${i % 5 === 1 ? 'weekly' : 'message'} ${thread}`;
   const field_values = encodeEmail({
+    subject: title,
     direction: 'Inbound', account, threadId: `thread-${thread}@example.test`,
     messageId: `mail-${i}@example.test`, receivedAt: new Date(Date.UTC(2025, 0, 1) + i * 60_000).toISOString(),
     fromAddress: `sender${i % 137}@example.test`, fromName: `担当者 ${i % 137}`,
@@ -30,7 +30,6 @@ function synthetic(i: number) {
     attachments: i % 7 === 0 ? [link.file_id] : [],
     read: i % 3 !== 0, starred: i % 17 === 0, snippet: body,
   }, ids);
-  const title = `${i % 5 === 1 ? 'weekly' : 'message'} ${thread}`;
   return { title, body, tag_ids: [tag.id], field_values };
 }
 

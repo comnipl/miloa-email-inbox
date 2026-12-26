@@ -16,7 +16,7 @@ export function message(index: number, email: Partial<Email> = {}, entry: Partia
   return {
     id: String(index), title: `Subject ${index}`, body: 'unsearchable',
     tag_ids: [tag.id], field_values: encodeEmail({
-      receivedAt: timestamp(index), account: 'home', read: false, starred: false, ...email,
+      subject: `Subject ${index}`, receivedAt: timestamp(index), account: 'home', read: false, starred: false, ...email,
     }, ids),
     file_ids: [], created_by: tag.created_by, updated_by: null, created_at: timestamp(index),
     updated_at: timestamp(index), deleted_at: null, revision: '1', ...entry,

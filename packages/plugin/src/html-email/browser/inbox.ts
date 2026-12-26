@@ -42,6 +42,17 @@ async function inbox(t: TestContext, host: TestHost, engine: BrowserType = chrom
   return { outer, requests, page, reads, release, link };
 }
 
+await test('the list, reader and deletion dialog show the subject even with a custom title', async t => {
+  const host = new TestHost([message(1, { subject: 'Meeting notes', read: true }, { title: 'Custom title' })]);
+  const { outer } = await inbox(t, host);
+  await outer.getByRole('checkbox', { name: 'Select Meeting notes' }).waitFor();
+  await outer.locator('.summary').getByText('Meeting notes').click();
+  await outer.getByRole('heading', { name: 'Meeting notes', exact: true }).waitFor();
+  await outer.getByRole('button', { name: 'Delete', exact: true }).click();
+  await outer.getByRole('dialog').getByText('“Meeting notes”', { exact: false }).waitFor();
+  assert.equal(await outer.getByText('Custom title').count(), 0);
+});
+
 await test('only opened HTML is rendered and only readable messages are marked read', async t => {
   const threadId = 'conversation';
   const host = new TestHost([
@@ -257,7 +268,7 @@ await test('account tabs retain mailbox states and plain links end at sentence b
 
 await test('ending selection keeps search text intact and navigation in the results', async t => {
   const host = new TestHost(Array.from({ length: 8 }, (_, i) => message(i + 1, { read: true })));
-  host.data.push(message(9, { read: true }, { title: 'Outside results' }));
+  host.data.push(message(9, { read: true, subject: 'Outside results' }));
   const { outer, page } = await inbox(t, host);
   await outer.getByRole('button', { name: 'Search', exact: true }).click();
   const input = outer.getByRole('textbox', { name: 'Search emails' });

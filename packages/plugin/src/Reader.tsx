@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type { useConversation, Mail } from './data';
 import { single, Tags, Tools, type Actions } from './actions';
 import { Body, Attachments } from './Body';
-import { dateLabel, Icon, Label, Menu, sender, Status, Tool } from './ui';
+import { dateLabel, Icon, Label, Menu, sender, Status, subjectLabel, Tool } from './ui';
 
 interface ReaderProps {
   client: PluginClient;
@@ -97,7 +97,7 @@ function Conversation({ client, conversation, tags, actions, external, back, sho
       </Menu>
     </div>
     <div className="conversation">
-      <h1>{latest.title || '(No Subject)'}</h1>
+      <h1>{subjectLabel(latest.email.subject)}</h1>
       <div className="labels">{labels.map(tag => <Label key={tag.id} tag={tag} />)}
         <Tags add selection={selection} actions={actions} tags={tags} /></div>
       {messages.map(mail => <Card key={mail.id} client={client} actions={actions} mail={mail}

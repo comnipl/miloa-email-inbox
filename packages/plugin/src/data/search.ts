@@ -30,13 +30,12 @@ export interface Thread {
 
 export interface Problem {
   id: string;
-  title: string;
+  subject?: string;
   error: unknown;
 }
 
 export interface Mail {
   id: string;
-  title: string;
   body: string;
   tags: readonly string[];
   archived: boolean;
@@ -44,12 +43,13 @@ export interface Mail {
 }
 
 export function decode(entry: Entry, ids: EmailIds): Mail | Problem {
-  const { id, title } = entry;
+  const { id } = entry;
   try {
     const email = decodeEmail(entry.field_values, ids);
-    return { id, title, body: entry.body, tags: entry.tag_ids, archived: entry.archived_at != null, email };
+    return { id, body: entry.body, tags: entry.tag_ids, archived: entry.archived_at != null, email };
   } catch (error) {
-    return { id, title, error };
+    const subject = entry.field_values[ids.fields.subject];
+    return { id, subject: subject?.type === 'text' ? subject.value : undefined, error };
   }
 }
 
@@ -57,13 +57,15 @@ function text(field_id: string, value: string, operator: 'eq' | 'contains' = 'eq
   return { kind: 'field', field_id, operator, value: { type: 'text', value } };
 }
 
-function scope({ baseFilter, ids }: Source, conditions: FilterNode[], scan?: FilterNode): FilterNode {
+function scope({ baseFilter, ids }: Source, conditions: FilterNode[], scan?: FilterNode, scanArrays = false): FilterNode {
   const tag: FilterNode = { kind: 'has_tag', tag_id: ids.tagId };
   const filters = baseFilter ? [baseFilter, ...conditions] : conditions;
   if (!scan) return { kind: 'and', conditions: [tag, ...filters] };
   // Every scan step probes each indexed conjunct. Keep mailbox filters inside
   // the scan, leaving the host's View filter available for indexed candidates.
-  const email: FilterNode = { kind: 'or', conditions: [{ kind: 'and', conditions: [tag, ...conditions, scan] }] };
+  // Scalar misses can skip the tag lookup. For expensive array scans, reject non-mail entries first.
+  const checks = scanArrays ? [tag, ...conditions, scan] : [...conditions, scan, tag];
+  const email: FilterNode = { kind: 'or', conditions: [{ kind: 'and', conditions: checks }] };
   return baseFilter ? { kind: 'and', conditions: [baseFilter, email] } : email;
 }
 
@@ -74,7 +76,7 @@ function matches(ids: EmailIds, value: string, target = defaults): FilterNode {
     condition: { kind: 'item', operator: 'contains', value: { type: 'text', value } },
   });
   const fields: Record<SearchField, FilterNode[]> = {
-    subject: [{ kind: 'title', operator: 'contains', value }],
+    subject: [text(f.subject, value, 'contains')],
     sender: [text(f.fromAddress, value, 'contains'), text(f.fromName, value, 'contains')],
     recipient: [recipient(f.to), recipient(f.cc)],
     snippet: [text(f.snippet, value, 'contains')],
@@ -106,14 +108,12 @@ export function criteria(source: Source, query: Query): CountEntries {
     kind: 'items', field_id: f.attachments, quantifier: 'any', condition: { kind: 'and', conditions: [] },
   });
   const needle = query.text?.trim();
-  if (needle) {
-    const match = matches(source.ids, needle, query.in);
-    (match.kind === 'title' ? conditions : scan).push(match);
-  }
+  if (needle) scan.push(matches(source.ids, needle, query.in));
   const archived = folder === 'archive' ? 'only'
     : folder === 'all' || folder === 'starred' ? 'include' : 'exclude';
   const check: FilterNode | undefined = scan.length > 1 ? { kind: 'and', conditions: scan } : scan[0];
-  return { filter: scope(source, conditions, check), archived };
+  const scanArrays = query.attachments || query.in?.has('recipient');
+  return { filter: scope(source, conditions, check, scanArrays), archived };
 }
 
 export function received(ids: EmailIds): SearchEntries['sort'] {

@@ -3,7 +3,7 @@ import type { Tag } from '@comnipl/miloa-plugin-contract';
 import { useEffect, useRef, useState } from 'react';
 import type { Change, Mailbox, Target, useMailList } from './data';
 import type { Header } from './data/list';
-import { Icon, Label, Menu, Tool } from './ui';
+import { Icon, Label, Menu, subjectLabel, Tool } from './ui';
 
 export type Row = ReturnType<typeof useMailList>['rows'][number];
 export type Selection = Pick<Row, 'thread' | 'latest' | 'members'>;
@@ -44,7 +44,7 @@ export function useActions(client: PluginClient, box: Mailbox, clear: (ids: stri
         const undo = succeeded.filter(id => !previous.has(id)).map(id => ({ id }));
         const noun = selection.length === 1 ? selection[0]?.thread ? 'Thread' : 'Email' : `${succeeded.length} emails`;
         notify({ title: noun + (change.value ? ' archived' : ' restored'),
-          reason: selection.length === 1 ? selection[0]?.latest.title : undefined,
+          reason: selection.length === 1 ? subjectLabel(selection[0]!.latest.email.subject) : undefined,
           undo: undo.length ? () => {
             notify(undefined);
             void apply(undo, { kind: 'archived', value: !change.value });
@@ -64,7 +64,7 @@ export function useActions(client: PluginClient, box: Mailbox, clear: (ids: stri
       const threads = selection.some(row => row.thread);
       const noun = threads ? 'thread' : 'email';
       const multiple = selection.length > 1;
-      const subject = multiple ? 'these threads' : `“${selection[0]!.latest.title}”`;
+      const subject = multiple ? 'these threads' : `“${subjectLabel(selection[0]!.latest.email.subject)}”`;
       const message = threads
         ? `All ${ids.size} email${ids.size === 1 ? '' : 's'} in ${subject} will be deleted, including archived ones.`
         : multiple ? 'These emails will be deleted.' : `${subject} will be deleted.`;

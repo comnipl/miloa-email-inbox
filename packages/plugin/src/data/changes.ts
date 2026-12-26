@@ -104,12 +104,12 @@ function visible(mail: Header, query: Query) {
   return true;
 }
 
-function matchesText({ email, title }: Header, query: Query) {
+function matchesText({ email }: Header, query: Query) {
   if (!query.text?.trim()) return true;
   const fold = (value: string) => value.replace(/[A-Z]/g, letter => letter.toLowerCase());
   const needle = fold(query.text.trim());
   const fields = {
-    subject: [title], sender: [email.fromName, email.fromAddress], snippet: [email.snippet],
+    subject: [email.subject], sender: [email.fromName, email.fromAddress], snippet: [email.snippet],
     recipient: [...email.to ?? [], ...email.cc ?? []],
   };
   return [...query.in ?? defaults].some(key => fields[key].some(value => value && fold(value).includes(needle)));

@@ -2,6 +2,7 @@
   "name": "Email",
   "fields": {
     "direction": { "name": "Direction", "kind": "enum", "variants": ["Inbound", "Outbound"] },
+    "subject": { "name": "Subject", "kind": "text" },
     "fromAddress": { "name": "From Address", "kind": "text" },
     "fromName": { "name": "From Name", "kind": "text" },
     "to": { "name": "To", "kind": "array", "element": "text" },

@@ -27,11 +27,11 @@ function participants({ email }: Header) {
   return [...(sender ? [sender] : []), ...(email.to ?? []), ...(email.cc ?? [])];
 }
 
-function header({ id, title, tags, archived, email }: Mail): Header {
-  const { read, starred, receivedAt, fromName, fromAddress, to, cc, account, threadId, snippet, attachments } = email;
+function header({ id, tags, archived, email }: Mail): Header {
+  const { read, starred, receivedAt, subject, fromName, fromAddress, to, cc, account, threadId, snippet, attachments } = email;
   return {
-    id, title, tags, archived,
-    email: { read, starred, receivedAt, fromName, fromAddress, to, cc, account, threadId, snippet, attachments },
+    id, tags, archived,
+    email: { read, starred, receivedAt, subject, fromName, fromAddress, to, cc, account, threadId, snippet, attachments },
   };
 }
 
