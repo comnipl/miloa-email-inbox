@@ -46,6 +46,8 @@ interface Batch {
 
 export interface List {
   batches: Batch[];
+  loads: number;
+  hasEarlier: boolean;
   seen: Set<string>;
   cursor: string | null;
 }
@@ -107,8 +109,19 @@ export async function loadList(source: Source, query: Query, previous?: List): P
     if (cursor === null || rows.length >= 25) break;
   }
   await complete(source, rows, problems);
-  const batch = { rows, problems: [...problems.values()] };
   const batches = previous?.batches ?? [];
-  const next = rows.length || problems.size ? [...batches, batch].slice(-WINDOW) : batches;
-  return { batches: next, seen, cursor: cursor ?? null };
+  for (const batch of batches) {
+    for (const problem of batch.problems) problems.delete(problem.id);
+  }
+  const next = rows.length || problems.size ? [...batches, { rows, problems: [...problems.values()] }] : batches;
+  return {
+    batches: next.slice(-WINDOW), seen, cursor: cursor ?? null, loads: (previous?.loads ?? 0) + 1,
+    hasEarlier: next.length > WINDOW || !!previous?.hasEarlier,
+  };
+}
+
+export async function reloadList(source: Source, query: Query, depth: number) {
+  let list = await loadList(source, query);
+  while (list.cursor !== null && list.loads < depth) list = await loadList(source, query, list);
+  return list;
 }

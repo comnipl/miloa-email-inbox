@@ -1,6 +1,6 @@
 import type { PluginClient } from '@comnipl/miloa-plugin-sdk';
 import { useMiloa, useTags, useWatch } from '@comnipl/miloa-plugin-sdk/react';
-import type { EmailIds } from '@inbox/schema';
+import { parseEmailIds, type EmailIds } from '@inbox/schema';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { emailBinding } from './binding';
 import { summarize } from './list';
@@ -16,7 +16,7 @@ export function useEmailBinding(client: PluginClient, selectedTagId?: string) {
   const { tags, error, loading, refetch } = useTags();
   const [draftError, setDraftError] = useState<unknown>(null);
   const binding = useMemo(() => {
-    if (loading || error) return { ids: undefined, draft: undefined, error };
+    if (loading || (error && !tags.length)) return { ids: undefined, draft: undefined, error };
     try {
       return { ...emailBinding(tags, config, selectedTagId), error: null };
     } catch (error) {
@@ -32,7 +32,9 @@ export function useEmailBinding(client: PluginClient, selectedTagId?: string) {
     });
     return () => { active = false; };
   }, [binding, client, mode]);
-  return { ids: binding.ids, tags, loading, error: binding.error ?? draftError, refetch };
+  const key = JSON.stringify(binding.ids);
+  const ids = useMemo(() => key === undefined ? undefined : parseEmailIds(JSON.parse(key)), [key]);
+  return { ids, tags, loading, error: binding.error ?? error ?? draftError, refetch };
 }
 
 export function useMailbox(client: PluginClient, ids: EmailIds) {
@@ -59,7 +61,8 @@ export function useMailList(box: Mailbox, query: Query = {}) {
     }))) ?? [], [data]);
   return {
     ...state, rows, problems: data?.batches.flatMap(batch => batch.problems) ?? [],
-    hasMore: data?.cursor != null, loadMore: view.more, refresh: view.refresh,
+    hasMore: data?.cursor != null, hasEarlier: !!data?.hasEarlier,
+    loadMore: view.more, refresh: view.refresh, first: view.first,
   };
 }
 

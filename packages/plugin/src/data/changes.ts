@@ -35,16 +35,20 @@ function patch(ids: EmailIds, change: Change): UpdateEntry | null {
   }
 }
 
-export async function write(
-  source: Source & Writer, target: Target, change: Change, preview: (edit: Edit) => void,
-) {
-  const update = patch(source.ids, change);
+export async function targets(source: Source, target: Target) {
   const ids = new Set<string>();
   if ('id' in target) ids.add(target.id);
   else {
     const newestCreatedFirst = { by: 'created_at', order: 'desc' } as const;
     for await (const entry of entries(source, { ...threadCriteria(source, target), sort: newestCreatedFirst })) ids.add(entry.id);
   }
+  return ids;
+}
+
+export async function write(
+  source: Source & Writer, ids: Set<string>, change: Change, preview: (edit: Edit) => void,
+) {
+  const update = patch(source.ids, change);
   const failures: { id: string; error: unknown }[] = [];
   const queue = ids.values();
   preview({ ids, change });

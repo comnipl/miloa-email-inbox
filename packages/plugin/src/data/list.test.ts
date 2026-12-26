@@ -119,3 +119,14 @@ it('binds by name, stores IDs in the draft and validates saved IDs even after re
   expect(() => emailBinding([tag, tag], null)).toThrow();
   expect(() => emailBinding([tag], { emailIds: {} })).toThrow();
 });
+
+it('reports a malformed message once across a summary and later list pages', async () => {
+  const bad = message(1, { threadId: 'A' });
+  const values = { ...bad.field_values };
+  delete values[ids.fields.read];
+  const host = new TestHost([
+    { ...bad, field_values: values }, message(2), message(3), message(4), message(5, { threadId: 'A' }),
+  ], 1);
+  const list = await loadList(host, {}, await loadList(host, {}));
+  expect(list.batches.flatMap(b => b.problems.map(p => p.id))).toEqual(['1']);
+});

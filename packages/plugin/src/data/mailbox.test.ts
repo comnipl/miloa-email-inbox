@@ -27,9 +27,18 @@ it('snapshots the whole visible thread across empty pages before any writes, wit
   const pending = box.change(thread, { kind: 'archived', value: true });
   await vi.waitFor(() => expect(host.active).toBe(5));
   expect(host.pages).toHaveLength(11);
-  await expect(box.change({ id: '0' }, { kind: 'delete' })).rejects.toThrow();
+  const later = box.change({ id: '0' }, { kind: 'starred', value: true });
+  const view = box.thread(thread);
+  const stop = view.subscribe(vi.fn());
+  await vi.waitFor(() => expect(view.snapshot().data).toHaveLength(21));
+  expect(view.snapshot().data?.[0]).toMatchObject({ id: '0', archived: true });
+  expect(view.snapshot().data?.at(-1)).toMatchObject({ id: '30', archived: false });
+  expect(host.writes).toHaveLength(5);
   block.release();
   expect((await pending).failures).toEqual([]);
+  expect((await later).succeeded).toEqual(['0']);
+  expect(host.data[0]!.field_values[ids.fields.starred]?.value).toBe(true);
+  stop();
   expect(host.peak).toBe(5);
   expect(host.data.filter(e => !e.archived_at).map(e => e.id)).toEqual(['28', '29', '30']);
 });
@@ -167,4 +176,94 @@ it('shows the older failed member even if the latest was archived and the refres
   expect(result.succeeded).toEqual(['2']);
   expect(view.snapshot().data?.batches[0]?.rows[0]?.latest.id).toBe('1');
   stop();
+});
+
+it('retains the loaded depth after a write and notification and exposes a way back to the top', async () => {
+  const host = new TestHost(Array.from({ length: 160 }, (_, i) => message(i)), 25);
+  const box = new Mailbox(host);
+  const view = box.list({});
+  const stop = view.subscribe(vi.fn());
+  const rows = () => view.snapshot().data?.batches.flatMap(batch => batch.rows);
+  await vi.waitFor(() => expect(rows()).toHaveLength(25));
+  await view.more();
+  await view.more();
+  await box.change({ id: '85' }, { kind: 'read', value: true });
+  await vi.waitFor(() => expect(view.snapshot().loading).toBe(false));
+  expect(rows()).toHaveLength(75);
+  expect(rows()?.at(-1)?.latest.email.read).toBe(true);
+  host.data.push(message(160));
+  box.refresh();
+  await vi.waitFor(() => expect(rows()?.[0]?.latest.id).toBe('160'));
+  expect(rows()).toHaveLength(75);
+  for (let i = 0; i < 3; i++) await view.more();
+  expect(view.snapshot().data?.hasEarlier).toBe(true);
+  expect(rows()).toHaveLength(125);
+  await view.first();
+  expect(view.snapshot().data?.hasEarlier).toBe(false);
+  expect(rows()?.[0]?.latest.id).toBe('160');
+  stop();
+});
+
+it('retains sparse search results reached after empty batches', async () => {
+  const host = new TestHost([message(1)]);
+  host.empty = new Set([1, 2, 3, 4, 6, 7, 8, 9]);
+  const box = new Mailbox(host);
+  const view = box.list({ text: 'Subject' });
+  const stop = view.subscribe(vi.fn());
+  await vi.waitFor(() => expect(view.snapshot().loading).toBe(false));
+  await view.more();
+  await box.change({ id: '1' }, { kind: 'starred', value: true });
+  await vi.waitFor(() => expect(view.snapshot().loading).toBe(false));
+  expect(view.snapshot().data?.batches[0]?.rows[0]?.latest.email.starred).toBe(true);
+  expect(view.snapshot().data?.cursor).toBeNull();
+  stop();
+});
+
+it('publishes each completed read when changes keep arriving faster than reads', async () => {
+  vi.useFakeTimers();
+  try {
+    const host = new TestHost([message(1)]);
+    const box = new Mailbox(host);
+    const count = host.count.bind(host);
+    host.count = async params => {
+      const total = await count(params);
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return total;
+    };
+    const view = box.unread();
+    const stop = view.subscribe(vi.fn());
+    const changes = setInterval(box.refresh, 50);
+    await vi.advanceTimersByTimeAsync(400);
+    host.data.push(message(2));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(view.snapshot().data).toBe(1);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(view.snapshot().data).toBe(2);
+    clearInterval(changes);
+    stop();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(host.counts).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('selects queued targets at request time and continues after a rejected command', async () => {
+  const host = new TestHost([message(1, thread)]);
+  const box = new Mailbox(host);
+  const block = gate();
+  host.beforeWrite = () => block.wait;
+  const first = box.change({ id: '1' }, { kind: 'read', value: true });
+  await vi.waitFor(() => expect(host.active).toBe(1));
+  const invalid = box.change({ id: '1' }, { kind: 'tag', tagId: ids.tagId, value: false });
+  const queued = box.change(thread, { kind: 'starred', value: true });
+  await vi.waitFor(() => expect(host.pages).toHaveLength(1));
+  host.data.push(message(2, thread));
+  block.release();
+  await first;
+  await expect(invalid).rejects.toThrow('Email tag');
+  expect((await queued).succeeded).toEqual(['1']);
+  expect(host.data[0]?.field_values[ids.fields.starred]?.value).toBe(true);
+  expect(host.data[1]?.field_values[ids.fields.starred]?.value).toBe(false);
+  expect(box.writing).toBe(false);
 });

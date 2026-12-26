@@ -53,7 +53,7 @@ const cases: Query[] = [
   { text: 'saffron', in: 'withoutRecipients' }, { text: 'no-such-mail', in: 'withoutRecipients' },
   { text: 'no-such-mail', in: 'subject' }, { text: 'saffron', in: 'snippet' },
 ];
-for (const query of cases) {
+async function measure(query: Query) {
   const warm = await sample(query);
   if (query.text === 'saffron') assert.equal(warm.rows, 5);
   else if (query.text === 'no-such-mail') assert.equal(warm.rows, 0);
@@ -66,3 +66,13 @@ for (const query of cases) {
   }
   console.log({ query, warm, ms, median: [...ms].sort((a, b) => a - b)[2] });
 }
+
+for (const query of cases) await measure(query);
+
+source.baseFilter = {
+  kind: 'field', field_id: source.ids.fields.fromAddress, operator: 'eq',
+  value: { type: 'text', value: 'sender1@example.test' },
+};
+const account = 'work';
+console.log({ account, visible: await count({ account }) });
+await measure({ account, text: 'no-such-mail', in: 'snippet' });

@@ -49,10 +49,14 @@ function text(field_id: string, value: string, operator: 'eq' | 'contains' = 'eq
   return { kind: 'field', field_id, operator, value: { type: 'text', value } };
 }
 
-function scope({ baseFilter, ids }: Source, conditions: FilterNode[]): FilterNode {
-  return { kind: 'and', conditions: [
-    { kind: 'has_tag', tag_id: ids.tagId }, ...(baseFilter ? [baseFilter] : []), ...conditions,
-  ] };
+function scope({ baseFilter, ids }: Source, conditions: FilterNode[], scan?: FilterNode): FilterNode {
+  const tag: FilterNode = { kind: 'has_tag', tag_id: ids.tagId };
+  const filters = baseFilter ? [baseFilter, ...conditions] : conditions;
+  if (!scan) return { kind: 'and', conditions: [tag, ...filters] };
+  // miloa probes each indexed conjunct on every scan step. Keep the broad Email tag
+  // inside one OR branch so the View and account can still supply indexed candidates.
+  const email: FilterNode = { kind: 'or', conditions: [{ kind: 'and', conditions: [tag, scan] }] };
+  return filters.length ? { kind: 'and', conditions: [...filters, email] } : email;
 }
 
 function matches(ids: EmailIds, value: string, target: Query['in']): FilterNode {
@@ -86,14 +90,11 @@ export function criteria(source: Source, query: Query): CountEntries {
     });
   }
   const needle = query.text?.trim();
-  if (needle) conditions.push(matches(source.ids, needle, query.in));
+  const match = needle ? matches(source.ids, needle, query.in) : undefined;
+  if (match && query.in === 'subject') conditions.push(match);
   const archived = folder === 'archive' ? 'only'
     : folder === 'all' || folder === 'starred' ? 'include' : 'exclude';
-  const filter = scope(source, conditions);
-  // miloa probes each top-level indexed conjunct on every scan step. For substring scans
-  // a single OR branch keeps the same predicate but skips the repeated broad tag probe.
-  if (needle && query.in !== 'subject') return { filter: { kind: 'or', conditions: [filter] }, archived };
-  return { filter, archived };
+  return { filter: scope(source, conditions, query.in === 'subject' ? undefined : match), archived };
 }
 
 export function received(ids: EmailIds): SearchEntries['sort'] {
