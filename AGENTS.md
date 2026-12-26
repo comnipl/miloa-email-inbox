@@ -3,17 +3,17 @@
 ## Workspace Overview
 
 - `packages/schema` (`@inbox/schema`) defines the `Email` tag schema (`packages/schema/email-tag.json`), TypeScript types (`Email`, `WorkerConfig`, `EmailIds`), and runtime functions such as `parseWorkerConfig`, `parseEmailIds`, `encodeEmail`, and `decodeEmail`.
-- `packages/worker` (`@inbox/worker`) is the Cloudflare Email Worker for receiving and ingesting emails into miloa, and currently holds stub handlers and `config.example.json`.
-- `packages/plugin` (`@inbox/plugin`) is the miloa View Plugin for reading email entries, and currently renders a placeholder view.
+- `packages/worker` (`@inbox/worker`) is the Cloudflare Email Worker that receives, stores, parses, and ingests emails into miloa (`src/index.ts` handlers and `Env`, `src/inbox.ts` Durable Object, `src/ledger.ts` SQLite ledger, `src/parseMail.ts`, `src/miloa.ts` API client), along with `config.example.json` and `wrangler.jsonc` bindings (the bucket name is a placeholder).
+- `packages/plugin` (`@inbox/plugin`) is the miloa View Plugin for reading email entries. The view is still a placeholder; `src/data` has list, thread, and search hooks.
 - `scripts/setup-tag.ts` and `scripts/setup.ts` provide the `pnpm setup-tag` CLI that manages the `Email` tag and prints the `EmailIds` JSON mapping.
 
 ## Commands and Build Outputs
 
 Use `nix develop` (Node 24, pnpm via Corepack, and NixOS `workerd` and Chromium) and install dependencies with `pnpm install --frozen-lockfile`.
 
-- `pnpm typecheck` runs `tsc --noEmit`.
+- `pnpm typecheck` runs `tsc --noEmit && tsc -p packages/worker`.
 - `pnpm lint` runs `eslint .`.
-- `pnpm test` runs `vitest run`.
+- `pnpm test` runs `vitest run`. Worker tests run in `workerd` through `@cloudflare/vitest-plugin` (`packages/worker/vitest.config.ts`).
 - `pnpm build` runs `pnpm -r run build` to build `@inbox/worker` and `@inbox/plugin`. `@inbox/schema` has no `build` script.
 
 The build produces `packages/worker/dist/worker.js` and `packages/plugin/dist/email-inbox.miloaplugin`.
@@ -33,3 +33,5 @@ The build produces `packages/worker/dist/worker.js` and `packages/plugin/dist/em
 - Open a PR early to start review.
 - Rely on CI on the latest commit as the shared full verification (`pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`, and a non-empty `packages/plugin/dist/email-inbox.miloaplugin`). Do not repeat the same full suite locally unless needed.
 - Never commit real config files, ID mappings, or tokens such as `config.json`, `email-ids.json`, `.env*`, or `.dev.vars*`.
+- Update `docs/worker-setup.md` together with changes to `Env` (`packages/worker/src/index.ts`), `packages/worker/wrangler.jsonc`, `packages/schema/src/config.ts`, or `scripts/setup.ts`.
+- Do not deploy to or change a real Cloudflare account or miloa workspace without the user's approval. Verify with a local or test environment.
