@@ -55,9 +55,13 @@ function addresses(list: Address[] = []): string[] {
     .map(mailbox => cleanMailText(mailbox.address)).filter(Boolean);
 }
 
+function mailId(value = '') {
+  return normalizeMessageId(cleanMailText(value));
+}
+
 function ids(value = ''): string[] {
   const candidates = value.match(/<[^<>]+>/g) ?? value.split(/\s+/);
-  return candidates.map(normalizeMessageId).filter(id => id !== undefined);
+  return candidates.map(mailId).filter(id => id !== undefined);
 }
 
 function asPart(attachment: Attachment): MailPart {
@@ -82,7 +86,7 @@ function files(mail: MimeMessage, cids: Set<string>, includeRawEml: boolean) {
   const inlineAssets: ParsedMail['inlineAssets'] = [];
   for (const attachment of mail.attachments) {
     const part = asPart(attachment);
-    const contentId = normalizeMessageId(attachment.contentId ?? '');
+    const contentId = mailId(attachment.contentId);
     if (part.contentType.startsWith('image/') && contentId && cids.has(contentId)) {
       inlineAssets.push({ ...part, contentId });
     } else {
@@ -101,8 +105,16 @@ function files(mail: MimeMessage, cids: Set<string>, includeRawEml: boolean) {
 
 async function headersOnly(raw: ArrayBuffer): Promise<MimeMessage> {
   const { headers } = splitMessage(raw);
-  const limit = 64 * 1024;
-  const end = headers.length > limit ? headers.lastIndexOf(10, limit - 1) + 1 : headers.length;
+  // postal-mime charges at least 64 bytes per header line against its 2 MiB limit.
+  let remaining = 2 * 1024 * 1024;
+  let end = 0;
+  while (end < headers.length) {
+    const lf = headers.indexOf(10, end);
+    const next = lf < 0 ? headers.length : lf + 1;
+    remaining -= Math.max(64, next - end);
+    if (remaining < 0) break;
+    end = next;
+  }
   try {
     const mail = await PostalMime.parse(headers.subarray(0, end), { forceRfc822Attachments: true });
     return { ...mail, text: undefined, html: undefined, attachments: [] };
@@ -115,13 +127,9 @@ async function readMime(raw: ArrayBuffer) {
   if (raw.byteLength > MAX_MIME_MIB * 1024 * 1024) {
     return { mail: await headersOnly(raw), warning: `Message exceeds ${MAX_MIME_MIB} MiB. Only headers were imported.` };
   }
-  const mail = await PostalMime.parse(raw, { forceRfc822Attachments: true }).catch(() => undefined);
-  if (mail?.headers.length) {
-    const type = mail.headers.find(header => header.key === 'content-type')?.value ?? '';
-    const multipart = /^multipart\//i.test(type);
-    const hasParts = mail.text || mail.html || mail.attachments.length;
-    if (!multipart || (hasParts && /;\s*boundary\s*=/i.test(type))) return { mail };
-  }
+  const parser = new PostalMime({ forceRfc822Attachments: true });
+  const mail = await parser.parse(raw).catch(() => undefined);
+  if (mail?.headers.length && !parser.invalidMultipart) return { mail };
   return { mail: await headersOnly(raw), warning: 'Could not parse MIME content. Only headers were imported.' };
 }
 
@@ -138,12 +146,12 @@ export async function parseMail(raw: ArrayBuffer, { includeRawEml = false } = {}
   const from = mail.from?.group?.[0] ?? mail.from;
   return {
     subject: cleanMailText(mail.subject?.trim() || '(No Subject)'),
-    fromAddress: from?.address && cleanMailText(from.address),
+    fromAddress: from?.address ? cleanMailText(from.address) : undefined,
     fromName: from?.name ? cleanMailText(from.name) : undefined,
     to: addresses(mail.to),
     cc: addresses(mail.cc),
     sentAt,
-    messageId: normalizeMessageId(mail.messageId ?? '') ?? await fallbackId(raw, mail),
+    messageId: mailId(mail.messageId) ?? await fallbackId(raw, mail),
     inReplyTo: ids(mail.inReplyTo)[0],
     references: ids(mail.references),
     body, snippet, html: mail.html, attachments, inlineAssets, needsRawEml, warnings,

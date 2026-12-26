@@ -212,3 +212,63 @@ test('retains a recoverable original even when there are no usable headers', asy
   expect(mail.messageId).toMatch(/@generated\.invalid$/);
   expect(mail.warnings).toHaveLength(1);
 });
+
+test.each(['boundary=""', 'boundary="é"', 'boundary=missing'])('preserves the original for an unusable %s', async parameter => {
+  const mail = await parseMail(bytes(`Content-Type: (comment) multipart/mixed; ${parameter}\r\n\r\n--x\r\nraw`));
+  expect(mail).toMatchObject({ body: '', needsRawEml: true });
+  expect(mail.warnings).toHaveLength(1);
+});
+
+test.each(['(comment) boundary="ab"', 'boundary*0="a"; boundary*1="b"'])('accepts %s parsed by postal-mime', async parameter => {
+  const raw = multipart('mixed', 'ab', 'Content-Type: text/plain\r\n\r\ntext', file('picture'));
+  const mail = await parseMail(bytes(raw.replace('boundary="ab"', parameter)));
+  expect(mail).toMatchObject({ body: 'text', needsRawEml: false, warnings: [] });
+  expect(mail.attachments[0]?.filename).toBe('picture');
+});
+
+test('accepts an empty multipart alternative', async () => {
+  const mail = await parseMail(bytes(multipart('alternative', 'a',
+    'Content-Type: text/plain\r\n\r\n', 'Content-Type: text/html\r\n\r\n')));
+  expect(mail).toMatchObject({ body: '', warnings: [], needsRawEml: false });
+});
+
+test('omits the sender address when only a display name is present', async () => {
+  const mail = await parseMail(bytes('From: Display Only\n\nBody'));
+  expect(mail.fromName).toBe('Display Only');
+  expect(mail.fromAddress).toBeUndefined();
+});
+
+test('recovers late headers and the final unterminated line when MIME parsing fails', async () => {
+  const input = 'Received: ' + 'x'.repeat(65536) +
+    '\r\nContent-Type: multipart/mixed\r\nSubject: Late\r\nMessage-ID: <late@example.test>';
+  const mail = await parseMail(bytes(input));
+  expect(mail).toMatchObject({ subject: 'Late', messageId: 'late@example.test', needsRawEml: true });
+});
+
+test('includes inline and bottom-posted replies in snippets', async () => {
+  const mail = await parseMail(bytes('Subject: Reply\n\nOn Monday Sender wrote:\n> Question\nYes\n> Another\nNo\n-- \nSig'));
+  expect(mail.snippet).toBe('Yes No');
+});
+
+test('cleans NUL in IDs before storage and thread matching', async () => {
+  const mail = await parseMail(bytes([
+    'Message-ID: =?UTF-8?Q?<a=00b@example.test>?=', 'In-Reply-To: <p\0q>', 'References: <r\0s>',
+    multipart('related', 'p', 'Content-Type: text/html\r\n\r\n<img src="cid:i%00j">', file('i\0j')),
+  ].join('\r\n')));
+  expect(mail.messageId).toBe('a�b@example.test');
+  expect(mail.inReplyTo).toBe('p�q');
+  expect(mail.references).toEqual(['r�s']);
+  expect(mail.inlineAssets[0]?.contentId).toBe('i�j');
+});
+
+test('truncation never splits a Markdown escape', async () => {
+  const mail = await parseMail(bytes('Subject: truncate\n\n' + '*'.repeat(32769)));
+  expect(mail.body).toBe('\\*'.repeat(32756) + '\n\n…（本文省略）');
+});
+
+test('reads body and inline images when HTML omits head and body delimiters', async () => {
+  const mail = await parseMail(bytes(multipart('related', 'r',
+    'Content-Type: text/html\r\n\r\n<head><title>Title</title><p>Text</p><img src="cid:logo">', file('logo'))));
+  expect(mail.body).toBe('Text');
+  expect(mail.inlineAssets[0]?.contentId).toBe('logo');
+});
