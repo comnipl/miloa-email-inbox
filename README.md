@@ -4,8 +4,8 @@
 
 ## Current status
 
-- The Cloudflare Email Worker (`@inbox/worker`) can be set up and used now.
-- The miloa View Plugin (`@inbox/plugin`) is not ready yet; it currently renders nothing. Imported mail is read as ordinary entries in miloa.
+- Both the Cloudflare Email Worker (`@inbox/worker`) and the miloa View Plugin (`@inbox/plugin`) can be set up and used now.
+- No GitHub Release has been published yet, so build the plugin package locally (`pnpm --filter @inbox/plugin build`) until a release is published.
 
 ## How it works
 
@@ -17,15 +17,18 @@
 
 - `packages/schema` (`@inbox/schema`): `Email` tag schema (`packages/schema/email-tag.json`), TypeScript types, and runtime config and entry helpers.
 - `packages/worker` (`@inbox/worker`): Cloudflare Email Worker that receives, stores, parses, and ingests email into miloa.
-- `packages/plugin` (`@inbox/plugin`): miloa View Plugin for reading email entries (placeholder view; data hooks for list, thread, and search are in `src/data`).
+- `packages/plugin` (`@inbox/plugin`): miloa View Plugin for reading, searching, and organizing email entries in threads or messages, including a sandboxed HTML email renderer.
 - `scripts/setup-tag.ts` and `scripts/setup.ts`: CLI (`pnpm setup-tag`) that manages the `Email` tag and outputs the `EmailIds` JSON mapping.
 
 ## Setup
 
-Follow [docs/worker-setup.md](docs/worker-setup.md) to set up the `Email` tag, deploy the Worker, configure Cloudflare Email Routing, and operate the inbox.
+1. Follow [docs/worker-setup.md](docs/worker-setup.md) to set up the `Email` tag, deploy the Worker, configure Cloudflare Email Routing, and operate the inbox.
+2. Follow [docs/plugin-setup.md](docs/plugin-setup.md) to build or download `email-inbox.miloaplugin`, install the view plugin in miloa, and configure an Email Inbox view.
 
 ## Notices and known limits
 
+- **No sending or replying:** `miloa-email-inbox` is for receiving, reading, and organizing email. It does not send, reply to, or forward mail.
+- **Plugin permissions and external images:** The view plugin requests workspace-wide `entries:write` access. The host cannot limit it to the `Email` tag. External images load by default and can tell senders when you open an email. Turn them off in view settings. See [docs/plugin-setup.md](docs/plugin-setup.md) for details.
 - **Untrusted content:** Mail bodies are untrusted text anyone can send you. If a bot or AI reads them, limit its write permissions.
 - **Shared workspaces:** In a shared workspace, read and starred state is shared, and depending on roles other members can read the mail.
 - **Attachment retention on delete:** Deleting an email entry does not delete its attachment files (miloa has no public API for deleting files).
