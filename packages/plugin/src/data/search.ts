@@ -63,6 +63,7 @@ function scope({ baseFilter, ids }: Source, conditions: FilterNode[], scan?: Fil
   if (!scan) return { kind: 'and', conditions: [tag, ...filters] };
   // Every scan step probes each indexed conjunct. Keep mailbox filters inside
   // the scan, leaving the host's View filter available for indexed candidates.
+  // Scalar misses can skip the tag lookup. For expensive array scans, reject non-mail entries first.
   const checks = scanArrays ? [tag, ...conditions, scan] : [...conditions, scan, tag];
   const email: FilterNode = { kind: 'or', conditions: [{ kind: 'and', conditions: checks }] };
   return baseFilter ? { kind: 'and', conditions: [baseFilter, email] } : email;
