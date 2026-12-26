@@ -89,7 +89,8 @@ function Item({ row, tags, selected, toggle, open, current, cursor }: Pick<ListP
 export function List(props: ListProps) {
   const { list, query, selected, scroll } = props;
   const empty = !list.rows.length && !list.problems.length;
-  const searching = !!query.text?.trim();
+  const searching = !!(query.text?.trim() || query.unread || query.starred || query.attachments ||
+    query.since || query.before || query.account);
   const first = () => {
     scroll.current?.scrollTo(0, 0);
     void list.first();
@@ -106,7 +107,7 @@ export function List(props: ListProps) {
         <button className="button" onClick={list.refresh}>Try again</button>
       </Status> : empty && (list.loading || list.hasMore) ? searching
         ? <Status icon="spinner" title="Still searching"
-          message={query.in?.has('recipient') ? 'No matches so far. Searching recipients can take a while in a large mailbox.' : 'No matches so far.'} />
+          message={query.text && query.in?.has('recipient') ? 'No matches so far. Searching recipients can take a while in a large mailbox.' : 'No matches so far.'} />
         : list.loading && <Loading /> : empty && !list.arrivals &&
           <Status icon="inbox" title={searching ? 'No matches' : 'No emails in ' + folder}
             message={searching ? 'Try another search.' : 'New emails will appear here.'} />}

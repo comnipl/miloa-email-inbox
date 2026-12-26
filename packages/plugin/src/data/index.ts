@@ -46,6 +46,7 @@ export function useMailbox(client: PluginClient, ids: EmailIds) {
   const { baseFilter } = useMiloa();
   const box = useMemo(() => new Mailbox({
     ids, baseFilter,
+    get: id => client.request('entries.get', { id }),
     search: params => client.request('entries.search', params),
     count: async params => (await client.request('entries.counts', params)).total,
     update: (id, update) => client.request('entries.update', { id, update }),
@@ -71,9 +72,22 @@ export function useMailList(box: Mailbox, query: Query = {}) {
   };
 }
 
-export function useMailThread(box: Mailbox, { account, threadId }: Thread) {
-  const view = useMemo(() => box.thread({ account, threadId }), [box, account, threadId]);
-  return { ...useSyncExternalStore(view.subscribe, view.snapshot), refresh: view.refresh };
+const idle = () => () => {};
+const closed = () => null;
+
+export function useConversation(box: Mailbox, id?: string, thread?: Thread) {
+  const { account, threadId } = thread ?? {};
+  const view = useMemo(() => {
+    if (threadId) return box.thread({ account, threadId });
+    if (id) return box.message(id);
+  }, [box, account, threadId, id]);
+  const state = useSyncExternalStore(view?.subscribe ?? idle, view?.snapshot ?? closed);
+  const members = state?.data?.filter(item => 'email' in item);
+  const latest = members?.at(-1);
+  return {
+    selection: latest && members ? [{ thread, latest, members }] : [],
+    loading: !state?.data, error: state?.error, refresh: view?.refresh,
+  };
 }
 
 export function useUnreadCount(box: Mailbox, account?: string) {

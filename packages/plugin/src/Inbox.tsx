@@ -3,7 +3,7 @@ import type { Tag } from '@comnipl/miloa-plugin-contract';
 import { useMiloa } from '@comnipl/miloa-plugin-sdk/react';
 import type { EmailIds } from '@inbox/schema';
 import { useEffect, useRef, useState } from 'react';
-import { useEmailBinding, useMailbox, useMailList, useUnreadCount, type Mailbox, type Query } from './data';
+import { useConversation, useEmailBinding, useMailbox, useMailList, useUnreadCount, type Mailbox, type Query } from './data';
 import { useActions, Tools, type Row } from './actions';
 import { List, Loading } from './List';
 import { Reader } from './Reader';
@@ -46,13 +46,19 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
   const [opened, setOpened] = useState<Row>();
   const [cursor, setCursor] = useState<string>();
   const [selected, select] = useState(new Set<string>());
+  const lastIndex = useRef(0);
   const scroll = useRef<HTMLDivElement>(null);
   const list = useMailList(box, { ...query, text });
+  const conversation = useConversation(box, opened?.latest.id, opened?.thread);
   const accounts = useAccounts(box, list.rows);
   const { data: unread } = useUnreadCount(box);
-  const active = list.rows.find(row => row.key === opened?.key) ?? opened;
   const selection = list.rows.filter(row => selected.has(row.key));
   const bulk = selection.length > 0;
+  const currentKey = bulk ? cursor : opened?.key;
+  const index = list.rows.findIndex(row => row.key === currentKey);
+  useEffect(() => {
+    if (index >= 0) lastIndex.current = index;
+  }, [index]);
   const actions = useActions(client, box, ids => {
     setOpened(current => current && ids.includes(current.latest.id) ? undefined : current);
     select(current => current === selected ? new Set() : current);
@@ -65,6 +71,7 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
     setQuery(previous => ({ ...previous, ...patch }));
     select(new Set());
     setCursor(undefined);
+    lastIndex.current = 0;
     scroll.current?.scrollTo(0, 0);
   }
   function closeSearch() {
@@ -82,57 +89,62 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
     setOpened(row);
     setCursor(row.key);
   }
+  function shortcut(key: string) {
+    if (document.querySelector('dialog[open], :popover-open')) return;
+    if (key === 'escape') {
+      if (bulk) select(new Set());
+      else if (search) closeSearch();
+      else {
+        setOpened(undefined);
+        setCursor(undefined);
+      }
+      return;
+    }
+    const current = list.rows[index];
+    const target = bulk ? selection : conversation.selection;
+    switch (key) {
+      case '/':
+        select(new Set());
+        if (matchMedia('(width < 720px)').matches) setOpened(undefined);
+        setSearch(true);
+        document.querySelector<HTMLInputElement>('.search input')?.focus();
+        break;
+      case 'j':
+      case 'k': {
+        const position = index < 0 ? lastIndex.current : index;
+        const offset = key === 'k' ? -1 : index < 0 ? 0 : 1;
+        const next = list.rows[Math.max(0, position + offset)];
+        if (next) {
+          if (bulk) setCursor(next.key);
+          else open(next);
+        }
+        break;
+      }
+      case 'x': {
+        const row = current ?? list.rows[0];
+        if (row) toggle(row);
+        break;
+      }
+      case 'e': actions.change(target, { kind: 'archived', value: true }); break;
+      case '#': actions.change(target, { kind: 'delete' }); break;
+      case 's': actions.change(target, { kind: 'starred', value: !target.every(row => row.members.some(mail => mail.email.starred)) }); break;
+      case 'u': actions.change(target, { kind: 'read', value: false }); break;
+      default: return;
+    }
+    return true;
+  }
   useEffect(() => {
     function handle(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
-        document.querySelector('dialog[open], :popover-open')) return;
-      const key = event.key.toLowerCase();
-      if (key === 'escape') {
-        if (bulk) select(new Set());
-        else if (search) closeSearch();
-        else {
-          setOpened(undefined);
-          setCursor(undefined);
-        }
-        return;
-      }
-      if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable]')) return;
-      const index = list.rows.findIndex(row => row.key === cursor);
-      const current = list.rows[index];
-      const target = bulk ? selection : current ? [current] : [];
-      switch (key) {
-        case '/':
-          select(new Set());
-          if (matchMedia('(width < 720px)').matches) setOpened(undefined);
-          setSearch(true);
-          break;
-        case 'j':
-        case 'k': {
-          const next = list.rows[Math.max(0, index + (key === 'j' ? 1 : -1))];
-          if (next) {
-            if (bulk) setCursor(next.key);
-            else open(next);
-          }
-          break;
-        }
-        case 'x': {
-          const row = current ?? list.rows[0];
-          if (row) toggle(row);
-          break;
-        }
-        case 'e': actions.change(target, { kind: 'archived', value: true }); break;
-        case '#': actions.change(target, { kind: 'delete' }); break;
-        case 's': actions.change(target, { kind: 'starred', value: !target.every(row => row.starred) }); break;
-        case 'u': actions.change(target, { kind: 'read', value: false }); break;
-        default: return;
-      }
-      event.preventDefault();
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key !== 'Escape' && event.target instanceof Element &&
+        event.target.closest('input,textarea,select,[contenteditable]')) return;
+      if (shortcut(event.key.toLowerCase())) event.preventDefault();
     }
     document.addEventListener('keydown', handle);
     return () => document.removeEventListener('keydown', handle);
   });
   const folder = query.folder === 'all' || query.folder === 'starred' ? query.folder : 'inbox';
-  return <main className={active ? 'reading' : ''}>
+  return <main className={opened ? 'reading' : ''}>
     <section className="mailbox" aria-label="Mail list">
       {bulk ? <div className="toolbar bulk">
         <button className="select-all" aria-label="Select all loaded emails" onClick={() =>
@@ -164,10 +176,11 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
           choose={() => set({ account })} />)}
       </div>}
       <List list={list} tags={tags} selected={bulk ? selected : new Set()} toggle={toggle} open={open}
-        openEntry={actions.open} current={active?.key} cursor={cursor} query={{ ...query, text }} scroll={scroll} />
+        openEntry={actions.open} current={opened?.key} cursor={currentKey} query={{ ...query, text }} scroll={scroll} />
     </section>
     <section className="reader" aria-label="Reading pane">
-      {active ? <Reader key={opened?.latest.id} row={active} box={box} tags={tags} actions={actions} external={options.externalImages}
+      {opened ? <Reader key={JSON.stringify([opened.key, opened.latest.id])} conversation={conversation}
+        shortcut={shortcut} tags={tags} actions={actions} external={options.externalImages}
         client={client} back={() => { setOpened(undefined); setCursor(undefined); }} /> :
         <Status icon="empty" title="Select an email to read" />}
     </section>

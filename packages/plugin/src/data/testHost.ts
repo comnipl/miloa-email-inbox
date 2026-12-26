@@ -73,6 +73,12 @@ export class TestHost {
       && (!filter || matches(e, filter)));
   }
 
+  async get(id: string) {
+    const entry = this.data.find(item => item.id === id);
+    if (!entry) throw new Error('entry not found');
+    return entry;
+  }
+
   async count(params: CountEntries) {
     this.counts.push(params);
     return this.filter(params).length;

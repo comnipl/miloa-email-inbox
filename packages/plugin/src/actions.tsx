@@ -1,4 +1,4 @@
-import type { PluginClient } from '@comnipl/miloa-plugin-sdk';
+import { PluginRpcError, type PluginClient } from '@comnipl/miloa-plugin-sdk';
 import type { Tag } from '@comnipl/miloa-plugin-contract';
 import { useEffect, useRef, useState } from 'react';
 import type { Change, Mailbox, Target, useMailList } from './data';
@@ -12,8 +12,12 @@ interface Notice { title: string; reason?: string; undo?: () => void }
 interface Deletion { title: string; message: string; targets: Target[] }
 
 function reason(error: unknown) {
-  return error && typeof error === 'object' && 'code' in error && error.code === 'permission_denied'
-    ? 'You don’t have permission to edit them.' : 'Check your access and connection, then try again.';
+  // The host preserves the workspace denial message but maps all API failures to api_error.
+  if (error instanceof PluginRpcError && (error.code === 'permission_denied' ||
+    (error.code === 'api_error' && error.message === 'insufficient permission'))) {
+    return 'You don’t have permission to edit them.';
+  }
+  return 'Check your access and connection, then try again.';
 }
 
 export function useActions(client: PluginClient, box: Mailbox, clear: (ids: string[]) => void) {

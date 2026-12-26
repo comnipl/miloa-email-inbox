@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify';
 import { prepareImages } from './images';
-import { classifyLink, maxHeight } from './protocol';
+import { classifyLink, maxHeight, shortcuts } from './protocol';
 import type { InlineImage } from './protocol';
 
 function prepareLinks(root: Element) {
@@ -113,6 +113,12 @@ function render(html: string, images: InlineImage[]) {
 }
 
 export function startEmailRenderer() {
+  document.addEventListener('keydown', event => {
+    const key = event.key.toLowerCase();
+    if (!event.isTrusted || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || !shortcuts.has(key)) return;
+    event.preventDefault();
+    parent.postMessage({ type: 'email:shortcut', key }, '*');
+  });
   const receive = ({ source, data }: MessageEvent) => {
     if (source !== parent || data?.type !== 'email:render' || typeof data.html !== 'string' || !Array.isArray(data.images)) return;
     window.removeEventListener('message', receive);

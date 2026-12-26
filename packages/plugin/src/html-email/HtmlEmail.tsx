@@ -1,5 +1,5 @@
 import { useEffectEvent, useLayoutEffect, useRef } from 'react';
-import { maxHeight, readLink, selectImages } from './protocol';
+import { maxHeight, readLink, selectImages, shortcuts } from './protocol';
 import type { EmailContent, EmailLink, EmailStatus } from './protocol';
 
 export type { EmailContent, EmailLink, EmailStatus, InlineImage } from './protocol';
@@ -8,15 +8,17 @@ export { imageLimits } from './protocol';
 interface Props extends EmailContent {
   externalImages?: boolean;
   onLink: (link: EmailLink) => void;
+  onShortcut?: (key: string) => void;
   onStatus?: (status: EmailStatus) => void;
 }
 
 const pluginScript = globalThis.document?.documentElement.hasAttribute('data-email')
   ? undefined : globalThis.document?.currentScript?.outerHTML;
 
-export function HtmlEmail({ html, images, externalImages = true, onLink, onStatus }: Props) {
+export function HtmlEmail({ html, images, externalImages = true, onLink, onStatus, onShortcut }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const link = useEffectEvent(onLink);
+  const shortcut = useEffectEvent((key: string) => onShortcut?.(key));
   const status = useEffectEvent((value: EmailStatus) => onStatus?.(value));
 
   useLayoutEffect(() => {
@@ -59,6 +61,9 @@ export function HtmlEmail({ html, images, externalImages = true, onLink, onStatu
           active.ready = true;
           status('ready');
         }
+      } else if (data.type === 'email:shortcut' && active.ready && document.activeElement === frame &&
+        shortcuts.has(data.key)) {
+        shortcut(data.key);
       } else if (data.type === 'email:link' && active.ready) {
         const target = readLink(data);
         if (target) link(target);

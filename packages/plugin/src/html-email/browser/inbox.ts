@@ -1,21 +1,15 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import type { CountEntries, SearchEntries, UpdateEntry } from '@comnipl/miloa-plugin-contract';
 import { chromium } from 'playwright';
 import { ids, message, tag, TestHost } from '../../data/testHost';
 import { openPlugin } from './host';
 import manifest from '../../../manifest.json' with { type: 'json' };
 
-await test('only opened HTML is rendered and only readable messages are marked read', async t => {
+async function inbox(t: TestContext, host: TestHost) {
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
-  const threadId = 'conversation';
-  const host = new TestHost([
-    message(1, { threadId, htmlBody: ids.fields.to }),
-    message(2, { threadId, htmlBody: ids.fields.cc }),
-    message(3, { htmlBody: ids.fields.rawEml }, { body: 'See https://example\\.test/my\\-order?id\\=1\\.' }),
-  ]);
   const reads: string[] = [];
   let opened!: (url: string) => void;
   const link = new Promise<string>(resolve => { opened = resolve; });
@@ -30,6 +24,7 @@ await test('only opened HTML is rendered and only readable messages are marked r
       case 'ui.open_url': opened(params.url); return null;
       case 'events.watch': return { watch_id: 'mail' };
       case 'entries.counts': return { total: await host.count(params) };
+      case 'entries.get': return host.get(params.id);
       case 'entries.search': return host.search(params);
       case 'entries.update': await host.update(params.id, params.update); return null;
       case 'files.get': return { files: Object.fromEntries(params.file_ids.map(id =>
@@ -44,6 +39,17 @@ await test('only opened HTML is rendered and only readable messages are marked r
   });
   const { outer, requests } = await openPlugin(page, 'dist/email-inbox.miloaplugin', true,
     { granted_permissions: manifest.permissions });
+  return { outer, requests, page, reads, release, link };
+}
+
+await test('only opened HTML is rendered and only readable messages are marked read', async t => {
+  const threadId = 'conversation';
+  const host = new TestHost([
+    message(1, { threadId, htmlBody: ids.fields.to }),
+    message(2, { threadId, to: ['reader@example.test'], htmlBody: ids.fields.cc }),
+    message(3, { htmlBody: ids.fields.rawEml }, { body: 'See https://example\\.test/my\\-order?id\\=1\\.' }),
+  ]);
+  const { outer, requests, page, reads, release, link } = await inbox(t, host);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const checkbox = outer.getByRole('checkbox').first();
   await checkbox.click();
@@ -60,6 +66,7 @@ await test('only opened HTML is rendered and only readable messages are marked r
   release();
   await outer.frameLocator('iframe').getByText('Readable now').waitFor();
   await outer.locator('.folder small').getByText('2').waitFor();
+  await outer.getByText('to reader@example.test').waitFor();
   assert.deepEqual(reads, [ids.fields.cc]);
   assert.deepEqual(host.writes, ['2']);
   assert.equal(host.data[1]?.field_values[ids.fields.read]?.value, true);
@@ -73,7 +80,8 @@ await test('only opened HTML is rendered and only readable messages are marked r
   await outer.getByText('1 new email').click();
   await outer.locator('.summary').getByText('Subject 4').waitFor();
   assert.deepEqual(reads, [ids.fields.cc]);
-  await outer.getByText('Subject 3').click();
+  await outer.frameLocator('iframe').getByText('Readable now').click();
+  await page.keyboard.press('j');
   await outer.getByText('Couldn’t show the HTML version').waitFor();
   assert.deepEqual(requests, ['https://images.test/pixel']);
   assert.deepEqual(host.writes, ['2']);
@@ -83,4 +91,59 @@ await test('only opened HTML is rendered and only readable messages are marked r
   assert.equal(await link, 'https://example.test/my-order?id=1');
   await outer.locator('.folder small').getByText('2').waitFor();
   assert.deepEqual(host.writes, ['2', '3']);
+});
+
+await test('keyboard actions follow the open row after selection and keep its position after archive', async t => {
+  const host = new TestHost(Array.from({ length: 8 }, (_, i) => message(i + 1, { read: true })));
+  const { outer, page } = await inbox(t, host);
+  await outer.getByText('Subject 4').click();
+  await outer.getByRole('checkbox').first().click();
+  await outer.getByRole('button', { name: 'End selection' }).click();
+  await page.keyboard.press('e');
+  await outer.getByText('Email archived').waitFor();
+  assert.deepEqual(host.writes, ['4']);
+  await page.keyboard.press('j');
+  await outer.getByRole('heading', { name: 'Subject 3' }).waitFor();
+  await page.keyboard.press('/');
+  await outer.locator('.summary').first().click();
+  await page.keyboard.press('/');
+  await outer.locator('input[aria-label="Search emails"]:focus').waitFor();
+});
+
+await test('a filtered-out message stays live and a workspace denial has a specific reason', async t => {
+  const host = new TestHost([message(1, { read: true, starred: true })]);
+  const { outer, page } = await inbox(t, host);
+  const button = (name: string) => outer.getByRole('button', { name, exact: true });
+  await button('Messages').click();
+  await button('Mailbox').click();
+  await button('Starred').click();
+  await outer.getByText('Subject 1').click();
+  await button('Unstar email').click();
+  await outer.getByText('No emails in Starred').waitFor();
+  await button('Star email').waitFor();
+  await page.keyboard.press('s');
+  await outer.locator('.summary').getByText('Subject 1').waitFor();
+  assert.equal(host.data[0]?.field_values[ids.fields.starred]?.value, true);
+  host.beforeWrite = async () => { throw new Error('insufficient permission'); };
+  await button('Archive').click();
+  await outer.getByText('You don’t have permission to edit them.').waitFor();
+});
+
+await test('filter-only empty results and keyboard date entry', async t => {
+  const host = new TestHost([message(1, { read: true })]);
+  const { outer, page } = await inbox(t, host);
+  await outer.getByRole('button', { name: 'Search', exact: true }).click();
+  await outer.getByRole('button', { name: 'Unread', exact: true }).click();
+  await outer.getByText('No matches', { exact: true }).waitFor();
+  host.data.push(message(2, { receivedAt: '2026-12-02T12:00:00.000Z' }));
+  await outer.getByRole('button', { name: 'Date range' }).click();
+  const from = outer.getByLabel('From', { exact: true });
+  await from.click({ position: { x: 12, y: 8 } });
+  for (const digit of '12012026') await page.keyboard.press(digit);
+  assert.equal(await from.inputValue(), '2026-12-01');
+  await outer.getByText('2026-12-01 – …').waitFor();
+  await outer.getByText('Subject 2').waitFor();
+  const dates = host.pages.filter(p => JSON.stringify(p.filter).includes('"gte"'));
+  assert.equal(dates.length, 1);
+  assert(JSON.stringify(dates[0]).includes(new Date('2026-12-01T00:00:00').toISOString()));
 });

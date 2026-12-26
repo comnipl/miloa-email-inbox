@@ -28,7 +28,7 @@ const app = (init: object) => `<!doctype html><script>
           if (method === 'files.read') result.data = new Uint8Array(result.data).buffer;
           channel.port1.postMessage({...response,ok:true,result});
         } catch (error) {
-          channel.port1.postMessage({...response,ok:false,error:{code:error.message,message:error.message}});
+          channel.port1.postMessage({...response,ok:false,error:{code:error.message==='permission_denied'?'permission_denied':'api_error',message:error.message}});
         }
       };
     }

@@ -1,19 +1,19 @@
 import type { PluginClient } from '@comnipl/miloa-plugin-sdk';
 import type { Tag } from '@comnipl/miloa-plugin-contract';
 import { useState } from 'react';
-import { useMailThread, type Mail, type Mailbox, type Thread } from './data';
-import { single, Tags, Tools, type Row, type Actions } from './actions';
+import type { useConversation, Mail } from './data';
+import { single, Tags, Tools, type Actions } from './actions';
 import { Body, Attachments } from './Body';
 import { dateLabel, Icon, Label, Menu, sender, Status, Tool } from './ui';
 
 interface ReaderProps {
   client: PluginClient;
-  box: Mailbox;
-  row: Row;
+  conversation: ReturnType<typeof useConversation>;
   tags: readonly Tag[];
   actions: Actions;
   external: boolean;
   back: () => void;
+  shortcut: (key: string) => void;
 }
 
 function Options({ mail, actions, plain, toggle }: {
@@ -31,7 +31,7 @@ function Options({ mail, actions, plain, toggle }: {
   </Menu>;
 }
 
-function Card({ client, mail, actions, external, initial }: Pick<ReaderProps, 'client' | 'actions' | 'external'> & {
+function Card({ client, mail, actions, external, initial, shortcut }: Pick<ReaderProps, 'client' | 'actions' | 'external' | 'shortcut'> & {
   mail: Mail; initial: boolean;
 }) {
   const { email } = mail;
@@ -52,7 +52,7 @@ function Card({ client, mail, actions, external, initial }: Pick<ReaderProps, 'c
             <b className="clip">{name}</b><small className="clip">{email.fromName && email.fromAddress}</small>
           </button>
           <button className="line" aria-label="Recipient details" onClick={() => showDetails(!details)} aria-expanded={details}>
-            <small className="clip">{[...(email.to ?? []), ...(email.cc ?? [])].join(', ') || email.account}</small>
+            <small className="clip">to {[...(email.to ?? []), ...(email.cc ?? [])].join(', ') || email.account}</small>
             <Icon name="down" size={12} />
           </button>
         </span>
@@ -72,17 +72,18 @@ function Card({ client, mail, actions, external, initial }: Pick<ReaderProps, 'c
         <small>{email.importWarnings}</small></span>
       {email.rawEml && <button className="button" onClick={() => actions.download(email.rawEml!)}>Download original</button>}
     </div>}
-    <Body client={client} actions={actions} mail={mail} plain={plain} showPlain={() => setPlain(true)} external={external} />
+    <Body shortcut={shortcut} client={client} actions={actions} mail={mail} plain={plain} showPlain={() => setPlain(true)} external={external} />
     {!!email.attachments?.length && <Attachments ids={email.attachments} actions={actions} />}
   </article>;
 }
 
-function Conversation({ client, row, tags, actions, external, back, messages }: ReaderProps & { messages: Mail[] }) {
-  const latest = messages.at(-1);
-  const [initial] = useState(latest?.id);
-  if (!latest) return <Status icon="empty" title="This email is no longer available">
+function Conversation({ client, conversation, tags, actions, external, back, shortcut }: ReaderProps) {
+  const { selection } = conversation;
+  const active = selection[0];
+  const [initial] = useState(active?.latest.id);
+  if (!active) return <Status icon="empty" title="This email is no longer available">
     <button className="button" onClick={back}>Back to list</button></Status>;
-  const selection = [{ thread: row.thread, latest, members: messages }];
+  const { latest, members: messages } = active;
   const labels = tags.filter(tag => messages.some(m => m.tags.includes(tag.id)));
   return <>
     <div className="toolbar">
@@ -100,22 +101,16 @@ function Conversation({ client, row, tags, actions, external, back, messages }: 
       <div className="labels">{labels.map(tag => <Label key={tag.id} tag={tag} />)}
         <Tags add selection={selection} actions={actions} tags={tags} /></div>
       {messages.map(mail => <Card key={mail.id} client={client} actions={actions} mail={mail}
-        external={external} initial={mail.id === initial} />)}
+        external={external} shortcut={shortcut} initial={mail.id === initial} />)}
     </div>
   </>;
 }
 
-function ThreadReader(props: ReaderProps & { thread: Thread }) {
-  const { data, error, refresh } = useMailThread(props.box, props.thread);
-  if (error && !data) return <Status icon="alert" title="Couldn’t load emails">
+export function Reader(props: ReaderProps) {
+  const { loading, error, refresh } = props.conversation;
+  if (error && loading) return <Status icon="alert" title="Couldn’t load emails">
     <button className="button" onClick={refresh}>Try again</button>
     <button className="button" onClick={props.back}>Back to list</button></Status>;
-  if (!data) return <Status icon="spinner" title="Loading email" />;
-  return <Conversation {...props} messages={data.filter(item => 'email' in item)} />;
-}
-
-export function Reader(props: ReaderProps) {
-  const { thread, latest } = props.row;
-  if (thread) return <ThreadReader {...props} thread={thread} />;
-  return <Conversation {...props} messages={[{ ...latest, body: latest.body ?? '' }]} />;
+  if (loading) return <Status icon="spinner" title="Loading email" />;
+  return <Conversation {...props} />;
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { defaults, type Query, type SearchField } from './data/search';
 import { Icon, Menu, Tool } from './ui';
 
@@ -18,7 +18,25 @@ function inputDate(time?: string, previous = false) {
   if (!time) return '';
   const date = new Date(time);
   if (previous) date.setDate(date.getDate() - 1);
-  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((n, i) => String(n).padStart(i === 0 ? 4 : 2, '0')).join('-');
+}
+
+function DateField({ label, value, min, max, apply }: {
+  label: string; value: string; min?: string; max?: string; apply: (date: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  return <label>{label}<input type="date" value={draft} min={min} max={max || '9999-12-31'}
+    onChange={event => {
+      const input = event.currentTarget;
+      setDraft(input.value);
+      if (input.validity.valid && !input.value.startsWith('0')) apply(input.value);
+    }}
+    onBlur={event => {
+      if (!event.currentTarget.validity.valid) setDraft(value);
+      else if (draft !== value) apply(draft);
+    }} /></label>;
 }
 
 export function Search({ query, set, accounts, close }: {
@@ -48,8 +66,8 @@ export function Search({ query, set, accounts, close }: {
           {{ attachments: 'Has attachment', unread: 'Unread', starred: 'Starred' }[key]}</button>)}
       <Menu label="Date range" className={'pill' + (since || until ? ' active' : '')}
         trigger={since || until ? (since || '…') + ' – ' + (until || '…') : 'Any time'}>
-        <label>From<input type="date" value={since} max={until} onChange={e => set({ since: midnight(e.target.value) })} /></label>
-        <label>Through<input type="date" value={until} min={since} onChange={e => set({ before: midnight(e.target.value, true) })} /></label>
+        <DateField label="From" value={since} max={until} apply={date => set({ since: midnight(date) })} />
+        <DateField label="Through" value={until} min={since} apply={date => set({ before: midnight(date, true) })} />
         <button onClick={() => set({ since: undefined, before: undefined })}>Any time</button>
       </Menu>
     </div>}

@@ -1,9 +1,10 @@
-import type { CountEntries, EntryPage } from '@comnipl/miloa-plugin-contract';
+import type { CountEntries, Entry, EntryPage } from '@comnipl/miloa-plugin-contract';
 import { editList, editThread, prepare, visibleList, write, type Change, type Edit, type Target, type Writer } from './changes';
 import { loadList, reloadList, type List } from './list';
-import { criteria, readThread, type Query, type Source, type Thread } from './search';
+import { criteria, decode, readThread, type Query, type Source, type Thread } from './search';
 
 interface Host extends Source, Writer {
+  get: (id: string) => Promise<Entry>;
   count: (params: CountEntries) => Promise<number>;
 }
 
@@ -154,6 +155,13 @@ export class Mailbox {
       const depth = mode === 'first' ? 1 : current?.loads ?? 1;
       return reloadList(source, query, mode === 'extend' ? depth + 1 : depth, holdAfter);
     }, editList, list => visibleList(list, query));
+  }
+
+  message(id: string) {
+    return new Live(this, async () => {
+      const entry = await this.host.get(id);
+      return entry.deleted_at || !entry.tag_ids.includes(this.host.ids.tagId) ? [] : [decode(entry, this.host.ids)];
+    }, editThread);
   }
 
   thread(thread: Thread) {

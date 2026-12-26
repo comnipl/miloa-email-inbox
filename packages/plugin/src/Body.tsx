@@ -30,11 +30,12 @@ interface Props {
   external: boolean;
   plain: boolean;
   showPlain: () => void;
+  shortcut: (key: string) => void;
 }
 
 function PlainText({ body, open }: { body: string; open: (url: string) => void }) {
   // The Worker quotes punctuation for Markdown storage. Render the original text without interpreting markup.
-  const text = body.replace(/\\([\\`*_{}[\]()<>#+.!|~$=-])/g, '$1');
+  const text = body.replace(/\\([!-/:-@[-`{-~])/g, '$1');
   const parts = text.split(/(\b(?:https?:\/\/|mailto:|tel:)[^\s<>"]+)/gi);
   return <div className="plain">{parts.map((part, i) => {
     if (i % 2 === 0) return part;
@@ -47,7 +48,7 @@ function PlainText({ body, open }: { body: string; open: (url: string) => void }
   })}</div>;
 }
 
-export function Body({ client, actions, mail, external, plain, showPlain }: Props) {
+export function Body({ client, actions, mail, external, plain, showPlain, shortcut }: Props) {
   const { email } = mail;
   const { permissions } = useMiloa();
   const denied = !!email.htmlBody && !permissions.api.includes('files:read');
@@ -89,7 +90,7 @@ export function Body({ client, actions, mail, external, plain, showPlain }: Prop
   return <>
     {external && !allowed && <div className="banner">External images are hidden. Image permission is required.</div>}
     <div className="html-body">
-      <HtmlEmail key={mail.id} {...result} externalImages={external && !!allowed}
+      <HtmlEmail onShortcut={shortcut} key={mail.id} {...result} externalImages={external && !!allowed}
         onLink={link => 'url' in link ? actions.link(link.url) : actions.notify({ title: 'Unsupported link type' })}
         onStatus={status => {
           setReady(status === 'ready');
