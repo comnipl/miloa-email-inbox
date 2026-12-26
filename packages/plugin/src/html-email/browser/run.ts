@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { miloaPlugin } from '@comnipl/miloa-plugin-sdk/vite';
+import { chromium, firefox, webkit } from 'playwright';
+import type { Frame } from 'playwright';
+import { build } from 'vite';
+import { openPlugin } from './host';
+
+await build({
+  configFile: false,
+  plugins: [miloaPlugin({ entry: 'src/html-email/browser/fixture.tsx' })],
+  build: { outDir: 'dist/browser' },
+});
+
+const message = `<!doctype html>
+  <style>body{color:rgb(25, 30, 35)} .banner{height:100vh!important;background:url(http://images.test/css)}</style>
+  <link rel="stylesheet" href="https://images.test/style"><base href="https://images.test">
+  <meta name="description" content="mail">
+  <body style="height:100vh">
+  <script>document.body.textContent = 'unexpected'</script>
+  <iframe></iframe><object></object><embed><form><input><button></button></form><svg></svg><math></math>
+  <div class="banner"><img alt="Logo" style="display:block" src="cid:logo%40example.test"
+    onload="document.body.textContent='unexpected'" width="40" height="40"></div>
+  <div style="height:60px;min-height:100vh">
+    <img width="10" height="10" src="http://images.test/image">
+    <img width="10" height="10" srcset="https://images.test/srcset 1x">
+    <a href="https://example.test/order"><b>Order</b></a>
+    <a href="calendar:private">Calendar</a>
+    <a href="javascript:alert(1)">Invalid</a><a href="/relative">Relative</a>
+  </div>`;
+
+async function checkBundle(outer: Frame) {
+  const events = await outer.evaluate(() => new Promise<string[]>(resolve => {
+    const frame = document.createElement('iframe');
+    frame.sandbox.add('allow-scripts');
+    const events: string[] = [];
+    window.addEventListener('message', ({source, data}) => {
+      if (!source || source !== frame.contentWindow) return;
+      events.push(data.type);
+      if (data.type === 'email:ready') {
+        source.postMessage({ type: 'email:render', html: '<p>Test</p>', images: [] }, '*');
+      } else {
+        resolve(events);
+      }
+    });
+    frame.srcdoc = '<!doctype html><html data-email><body>' + document.scripts[1]!.outerHTML;
+    document.body.append(frame);
+  }));
+  assert.deepEqual(events, ['email:ready', 'email:height']);
+}
+
+async function checkMessage(outer: Frame) {
+  await outer.locator('textarea').fill(message);
+  await outer.getByText('ready', { exact: true }).waitFor();
+  const inner = outer.childFrames()[0]!;
+  const frame = outer.locator('iframe');
+  const logo = inner.getByAltText('Logo');
+  await logo.evaluate((img: HTMLImageElement) => img.decode());
+  assert.equal(await logo.evaluate((img: HTMLImageElement) => img.naturalWidth), 1);
+  assert.equal(await inner.locator('script, [onload], iframe, object, embed, link, base, meta[name], form, input, button, svg, math, [href]').count(), 0);
+  assert.equal(await inner.locator('body').evaluate(el => getComputedStyle(el).color), 'rgb(25, 30, 35)');
+  assert.notEqual(await outer.locator('body').evaluate(el => getComputedStyle(el).color), 'rgb(25, 30, 35)');
+  assert.equal(await frame.evaluate(el => el.clientHeight), 100);
+  await inner.getByText('Order').click();
+  await inner.getByText('Calendar').click();
+  await inner.getByText('Invalid').click();
+  await inner.getByText('Relative').click();
+  await inner.evaluate(() => {
+    parent.postMessage({ type: 'email:link', url: 'file:///invalid' }, '*');
+    parent.postMessage({ type: 'email:height', height: -1 }, '*');
+    document.body.style.paddingBottom = '24px';
+  });
+  await outer.evaluate(() => window.postMessage({ type: 'email:link', url: 'https://wrong.test' }, '*'));
+  await outer.waitForFunction(() => document.querySelector('iframe')?.clientHeight === 124);
+  assert.deepEqual(JSON.parse(await outer.locator('pre').innerText()), [
+    { url: 'https://example.test/order' }, { scheme: 'calendar' },
+  ]);
+}
+
+for (const engine of [chromium, firefox, webkit]) {
+  await test(engine.name(), { timeout: 60_000 }, async t => {
+    const browser = await engine.launch();
+    t.after(() => browser.close());
+    for (const external of [false, true]) {
+      const production = await browser.newPage();
+      const plugin = await openPlugin(production, 'dist/email-inbox.miloaplugin', external);
+      await checkBundle(plugin.outer);
+      await production.close();
+
+      const page = await browser.newPage();
+      const { outer, requests } = await openPlugin(page, 'dist/browser/email-inbox.miloaplugin', external);
+      await checkMessage(outer);
+      assert.deepEqual(requests, []);
+      const previous = outer.childFrames()[0]!;
+      await outer.getByRole('button').click();
+      await outer.getByText('ready', { exact: true }).waitFor();
+      assert.ok(previous.isDetached());
+      const inner = outer.childFrames()[0]!;
+      await inner.waitForFunction(() => [...document.images].every(img => img.complete));
+      assert.deepEqual(requests.sort(), external ? [
+        'https://images.test/css', 'https://images.test/image', 'https://images.test/srcset',
+      ] : []);
+      await inner.evaluate(() => {
+        document.body.style.paddingBottom = '50000px';
+      });
+      await outer.waitForFunction(() => document.querySelector('iframe')?.clientHeight === 32_768);
+      await inner.evaluate(() => parent.postMessage({ type: 'email:error' }, '*'));
+      await outer.getByText('error', { exact: true }).waitFor();
+      assert.deepEqual(outer.childFrames(), []);
+      await page.close();
+    }
+  });
+}

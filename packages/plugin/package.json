@@ -3,17 +3,20 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build"
+    "build": "vite build",
+    "test:browser": "tsx src/html-email/browser/run.ts"
   },
   "dependencies": {
     "@comnipl/miloa-plugin-sdk": "0.2.1",
     "@inbox/schema": "workspace:*",
+    "dompurify": "3.5.2",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@comnipl/miloa-plugin-contract": "0.2.0",
     "@types/react": "19.3.3",
+    "playwright": "1.64.1",
     "vite": "8.4.0"
   }
 }
