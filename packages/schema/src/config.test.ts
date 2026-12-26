@@ -56,3 +56,14 @@ test('rejects ambiguous accounts and unsupported rules before ingestion', () => 
     expect(() => parseWorkerConfig({ accounts: [...accounts, extra], rules: [] })).toThrow();
   }
 });
+
+test('raw retention is opt-in and original files default to fallback', () => {
+  const base = { accounts, rules: [] };
+  expect(parseWorkerConfig(base)).toMatchObject({ rawEml: 'fallback' });
+  expect(parseWorkerConfig(base).rawRetentionDays).toBeUndefined();
+  expect(parseWorkerConfig({ ...base, rawRetentionDays: 1, rawEml: 'always' }))
+    .toMatchObject({ rawRetentionDays: 1, rawEml: 'always' });
+  for (const invalid of [{ rawEml: 'never' }, ...[0, -1, 1.5, '2'].map(rawRetentionDays => ({ rawRetentionDays }))]) {
+    expect(() => parseWorkerConfig({ ...base, ...invalid })).toThrow();
+  }
+});

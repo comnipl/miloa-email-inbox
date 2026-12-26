@@ -1,0 +1,10 @@
+{
+  "name": "miloa-email-inbox",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-27",
+  "observability": { "enabled": true },
+  "r2_buckets": [{ "binding": "RAW", "bucket_name": "replace-with-raw-bucket" }],
+  "durable_objects": { "bindings": [{ "name": "INBOX", "class_name": "Inbox" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Inbox"] }],
+  "send_email": [{ "name": "ALERT_EMAIL" }]
+}

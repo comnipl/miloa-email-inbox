@@ -38,6 +38,8 @@ const workerConfig = v.strictObject({
     }, 'Duplicate recipient'),
   ),
   rules: v.array(rule),
+  rawEml: v.optional(v.picklist(['fallback', 'always']), 'fallback'),
+  rawRetentionDays: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1))),
 });
 
 export type WorkerConfig = v.InferOutput<typeof workerConfig>;

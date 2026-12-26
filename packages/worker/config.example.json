@@ -1,4 +1,5 @@
 {
+  "rawEml": "fallback",
   "accounts": [
     { "name": "Personal", "address": "me@example.com", "recipients": ["forward@inbox.example.com"] },
     { "name": "Work", "address": "info@example.org", "recipients": ["*@example.org"] }
