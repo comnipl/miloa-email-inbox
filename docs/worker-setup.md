@@ -255,13 +255,13 @@ Optional top-level array of literal email addresses (for example, `["inbox@examp
 - For deliveries to a listed forwarding recipient:
   - The Worker walks headers from outermost to innermost, looking for adjacent pairs where `X-Forwarded-To` is immediately followed by `X-Forwarded-For` (`source destination`, with optional angle brackets). Gmail renames an earlier hop's `X-Forwarded-For` to `X-X-Forwarded-For` when it forwards a message again, so the Worker accepts that name too. It continues while both `X-Forwarded-To` and the `X-Forwarded-For` destination match the current target (the SMTP envelope recipient on the outermost hop, then the previous hop's `source` on each inner hop) without stripping `+detail`.
   - Tracing stops at the first missing, non-adjacent, malformed, or mismatched hop (or an orphan `X-Forwarded-For`). Headers inside that break, as well as `To`, `Cc`, and `Received`, are ignored.
-  - The last linked `source` address is looked up in `accounts[].recipients` using the normal four-step order above. If it matches no account (or no valid hop is found), resolution falls back to matching the SMTP envelope recipient in `accounts[].recipients`.
+  - The linked `source` addresses are looked up in `accounts[].recipients` from innermost to outermost, using the normal order above without the `*` pattern. The first match wins, so mail that someone else forwards to one of your addresses stays in that address's account. If none match (or no valid hop is found), resolution falls back to matching the SMTP envelope recipient in `accounts[].recipients`.
   - No `FALLBACK_FORWARD_TO` copy is sent.
 - In `accounts[].recipients`, assign accounts for:
   1. Each original address (for example, `contact@example.com`),
   2. The forwarding source mailbox (for example, `me@gmail.example`), and
   3. The forwarding recipient itself (for example, `inbox@example.com`) as a fallback when forwarding headers are absent or unrecognized.
-- **Limitations:** Senders can also write `X-Forwarded-To` and `X-Forwarded-For` headers, so never rely on them for sender authentication or identity verification. Exact header formats and preservation across live mail providers have not been verified. Inspect real raw messages in your environment before relying on forwarding resolution.
+- **Limitations:** Senders can also write these forwarding headers, so never rely on them for sender authentication or identity verification. The format above was checked on mail forwarded by Cloudflare Email Routing and then Gmail. Other providers have not been verified. Inspect real raw messages in your environment before relying on forwarding resolution.
 
 ### `rules`
 
