@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
-import { alertMail } from './alert';
-import { Failure } from './miloa';
+import { alertMail } from '../src/alert';
+import { Failure } from '../src/miloa';
 
 test.each([
   [new Failure('config', 'pause', 'invalid_config'), 'INBOX_CONFIG'],
