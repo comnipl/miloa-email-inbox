@@ -124,7 +124,8 @@ async function headersOnly(raw: ArrayBuffer): Promise<MimeMessage> {
   }
 }
 
-async function readMime(raw: ArrayBuffer) {
+async function readMime(raw: ArrayBuffer, skipContent: boolean) {
+  if (skipContent) return { mail: await headersOnly(raw), warning: 'Only headers were imported.' };
   if (raw.byteLength > MAX_MIME_MIB * 1024 * 1024) {
     return { mail: await headersOnly(raw), warning: `Message exceeds ${MAX_MIME_MIB} MiB. Only headers were imported.` };
   }
@@ -134,8 +135,8 @@ async function readMime(raw: ArrayBuffer) {
   return { mail: await headersOnly(raw), warning: 'Could not parse MIME content. Only headers were imported.' };
 }
 
-export async function parseMail(raw: ArrayBuffer, { includeRawEml = false } = {}): Promise<ParsedMail> {
-  const { mail, warning } = await readMime(raw);
+export async function parseMail(raw: ArrayBuffer, { includeRawEml = false, headersOnly = false } = {}): Promise<ParsedMail> {
+  const { mail, warning } = await readMime(raw, headersOnly);
   const warnings = warning ? [warning] : [];
   const { body, snippet, cids } = mailText(mail.text, mail.html);
   const { attachments, inlineAssets, needsRawEml, omitted } = files(mail, cids, includeRawEml || Boolean(warning));

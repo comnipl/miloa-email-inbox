@@ -1,157 +1,111 @@
 import {
-  cleanMailText, encodeEmail, neutralizeDirectives, prepareEmailBody, resolveAccount, truncateUtf8,
-  type Email, type EmailIds, type WorkerConfig,
+  cleanMailText, encodeEmail, prepareEmailBody, resolveAccount, truncateUtf8, type Email, type EmailIds, type WorkerConfig,
 } from '@inbox/schema';
 import type { Identity, Mail } from './ledger';
 import type { MailPart, ParsedMail } from './parseMail';
 import { applyRules } from './rules';
 
+export type HashedPart = MailPart & { hash: string };
+
 const encoder = new TextEncoder();
-const fieldBudget = 240 * 1024;
-const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
-export const fieldText = (text: string) => truncateUtf8(cleanMailText(text), 4096);
+const TEXT_BYTES = 4096;
+/** miloa accepts 256 KiB. The rest is for Import Warnings, which are written after this check. */
+const FIELD_BUDGET = 225 * 1024;
+const FILE_LIMIT = 256;
 
-function normalize(part: MailPart): MailPart {
-  let { filename, contentType } = part;
-  if (!filename.trim() || /[\r\n\0]/.test(filename)) filename = 'attachment';
-  const chars = [...filename];
-  if (chars.length > 255) {
-    const dot = chars.lastIndexOf('.');
-    const suffix = dot > 0 && chars.length - dot < 255 ? chars.slice(dot) : [];
-    filename = chars.slice(0, 255 - suffix.length).concat(suffix).join('');
-  }
-  if ([...contentType].length > 255 || !/^[^\s/;]+\/[^\s/;]+(?:;[^\r\n]*)?$/.test(contentType) || contentType.includes('\0')) {
-    contentType = 'application/octet-stream';
-  }
-  return { filename, contentType, bytes: part.bytes };
-}
+const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
+export const fieldText = (text: string) => truncateUtf8(cleanMailText(text), TEXT_BYTES);
 
-type Part = MailPart & { hash: string } & (
-  { field: 'htmlBody' | 'attachments' } | { field: 'inlineAssets'; contentId: string }
-);
-
-async function hash(part: MailPart) {
+async function hashed(part: MailPart): Promise<HashedPart> {
   const stream = new crypto.DigestStream('SHA-256');
   const writer = stream.getWriter();
   await writer.write(encoder.encode(JSON.stringify([part.filename, part.contentType])));
   await writer.write(part.bytes);
   await writer.close();
-  return btoa(String.fromCharCode(...new Uint8Array(await stream.digest)));
-}
-
-function attach(mail: Email, part: Part, id: string) {
-  switch (part.field) {
-    case 'attachments': (mail.attachments ??= []).push(id); break;
-    case 'inlineAssets': (mail.inlineAssets ??= []).push({ file: id, contentId: part.contentId }); break;
-    default: mail[part.field] = id;
-  }
+  return { ...part, hash: btoa(String.fromCharCode(...new Uint8Array(await stream.digest))) };
 }
 
 export async function draft(
   parsed: ParsedMail, raw: ArrayBuffer, row: Mail, identity: Identity, config: WorkerConfig, ids: EmailIds,
 ) {
   const warnings = new Set(parsed.warnings);
-  const warn = (message: string) => warnings.add(message);
+  if (!resolveAccount(config.accounts, row.rcpt_to)) warnings.add('No account matched the recipient.');
+  let incomplete = parsed.needsRawEml;
+  const omit = (warning: string) => {
+    incomplete = true;
+    warnings.add(warning);
+  };
   const text = (value: string) => {
     const result = fieldText(value);
-    if (result.length < value.length) warn('Long field truncated');
+    if (result.length < value.length) omit('Long values were truncated.');
     return result;
   };
-  const subject = cleanMailText(parsed.subject).trim();
-  const title = truncateUtf8(subject, 4096) || '(No Subject)';
-  if (title.length < subject.length) warn('Subject truncated');
-  const body = prepareEmailBody(parsed.body);
-  if (body.length < neutralizeDirectives(cleanMailText(parsed.body)).length) warn('Body truncated');
+
   const actions = applyRules(config.rules, parsed, identity.account);
+  const tags = actions.tags.filter(tag => tag !== ids.tagId);
+  const title = text(parsed.subject);
   const email: Email = {
     direction: 'Inbound', account: text(identity.account), threadId: identity.thread_id,
     receivedAt: new Date(row.received_at).toISOString(), sentAt: parsed.sentAt,
-    fromAddress: parsed.fromAddress && text(parsed.fromAddress), fromName: parsed.fromName && text(parsed.fromName),
-    messageId: identity.message_id === null ? undefined : text(identity.message_id),
-    inReplyTo: parsed.inReplyTo && text(parsed.inReplyTo), snippet: parsed.snippet,
-    to: parsed.to?.map(text), cc: parsed.cc?.map(text), references: parsed.references?.map(text),
-    read: actions.read, starred: actions.star,
+    fromAddress: text(parsed.fromAddress ?? row.mail_from) || undefined, fromName: parsed.fromName && text(parsed.fromName),
+    messageId: text(identity.message_id), inReplyTo: parsed.inReplyTo && text(parsed.inReplyTo),
+    snippet: parsed.snippet, read: actions.read, starred: actions.star,
   };
-  const parts: Part[] = [];
-  const hashes = new Map<string, number>();
-  const needsRaw = () => warnings.size > 0 || config.rawEml === 'always';
-  async function add(source: MailPart, field: Part['field'], contentId = '') {
-    const part = normalize(source);
-    if (source.filename !== part.filename || source.contentType !== part.contentType) warn('File metadata adjusted');
-    const digest = await hash(part);
-    hashes.set(digest, (hashes.get(digest) ?? 0) + 1);
-    if (field === 'inlineAssets') parts.push({ ...part, field, contentId: text(contentId), hash: digest });
-    else parts.push({ ...part, field, hash: digest });
-  }
-  if (parsed.html !== undefined) {
-    await add({ filename: 'body.html', contentType: 'text/html; charset=utf-8', bytes: encoder.encode(parsed.html) }, 'htmlBody');
-  }
-  for (const asset of parsed.inlineAssets) {
-    if (hashes.size > 256) break;
-    await add(asset, 'inlineAssets', asset.contentId);
-  }
-  for (const part of parsed.attachments) {
-    if (hashes.size > 256) break;
-    await add(part, 'attachments');
-  }
-  if (hashes.size > 256) warn('File limit exceeded');
+  const html = parsed.html
+    ? await hashed({ filename: 'body.html', contentType: 'text/html; charset=utf-8', bytes: encoder.encode(parsed.html) })
+    : undefined;
+  const lists = {
+    references: (parsed.references ?? []).map(text),
+    cc: (parsed.cc ?? []).map(text),
+    to: (parsed.to ?? []).map(text),
+    inlineAssets: await Promise.all(parsed.inlineAssets.map(async asset =>
+      ({ ...await hashed(asset), contentId: text(asset.contentId) }))),
+    attachments: await Promise.all(parsed.attachments.map(hashed)),
+  };
 
-  // Use real-width IDs before uploading, including room for a fallback original.
-  const preview: Email = { ...email, rawEml: ids.tagId };
-  for (const part of parts) attach(preview, part, ids.tagId);
-  const values = encodeEmail(preview, ids);
-  let size = bytes(values);
-  for (const field of ['references', 'cc', 'to'] as const) {
-    const items = email[field];
-    while (items?.length && size > fieldBudget) {
-      size -= bytes({ type: 'text', value: items.pop() }) + (items.length ? 1 : 0);
-      warn('Field limit exceeded');
+  function fields(id: (part: HashedPart) => string | undefined, rawEml: string | undefined): Email {
+    return {
+      ...email, references: lists.references, cc: lists.cc, to: lists.to, rawEml, htmlBody: html && id(html),
+      attachments: lists.attachments.flatMap(part => id(part) ?? []),
+      inlineAssets: lists.inlineAssets.flatMap(part => {
+        const file = id(part);
+        return file ? { contentId: part.contentId, file } : [];
+      }),
+    };
+  }
+
+  // Every ID has the same length, so the final size is known before anything is uploaded.
+  const values = encodeEmail(fields(() => ids.tagId, ids.tagId), ids);
+  let size = jsonBytes(values);
+  for (const field of ['references', 'cc', 'to', 'inlineAssets', 'attachments'] as const) {
+    const value = values[ids.fields[field]];
+    if (value?.type !== 'array') continue;
+    let length = value.value.length;
+    while (size > FIELD_BUDGET && length > 0) size -= jsonBytes(value.value[--length]) + 1;
+    if (length < value.value.length) {
+      lists[field].splice(length);
+      omit('Values were omitted to fit the entry size limit.');
     }
   }
-  while (size > fieldBudget || hashes.size > (needsRaw() ? 255 : 256)) {
-    const last = parts.pop();
-    if (!last) break;
-    const count = hashes.get(last.hash)!;
-    if (count === 1) hashes.delete(last.hash);
-    else hashes.set(last.hash, count - 1);
-    const field = values[ids.fields[last.field]];
-    if (field?.type === 'array') {
-      const index = last.field === 'attachments' ? preview.attachments!.length : preview.inlineAssets!.length;
-      size -= bytes(field.value[index - 1]) + (index > 1 ? 1 : 0);
-      if (last.field === 'attachments') preview.attachments!.pop();
-      else preview.inlineAssets!.pop();
-    }
-    warn('File or field limit exceeded');
+  const files = () => [...html ? [html] : [], ...lists.attachments, ...lists.inlineAssets];
+  // The parser reserves a slot for the original only when it already knows the import is partial.
+  if (incomplete && !parsed.needsRawEml && files().length === FILE_LIMIT) {
+    (lists.inlineAssets.length ? lists.inlineAssets : lists.attachments).pop();
+    omit('A file was omitted to make room for the original.');
   }
-  const original = { filename: 'message.eml', contentType: 'message/rfc822', bytes: new Uint8Array(raw) };
-  const tags = actions.tags.filter(tag => tag !== ids.tagId);
-  const rawRequired = needsRaw();
-  const includeOriginal = (files: ReadonlyMap<string, string | undefined>) =>
-    rawRequired || [...files.values()].includes(undefined);
-  if (!resolveAccount(config.accounts, row.rcpt_to)) warn('No account matched the recipient');
+
   return {
-    archive: actions.archive, tags, parts, includeOriginal,
-    async original() {
-      return { ...original, hash: await hash(original) };
-    },
-    create(files: ReadonlyMap<string, string | undefined>, rawEml?: string, tagError?: string) {
-      const fields = { ...email, rawEml };
-      const messages = new Set(warnings);
-      for (const part of parts) {
-        const id = files.get(part.hash);
-        if (id) attach(fields, part, id);
-        else messages.add('File omitted by upload limits');
-      }
-      if (!rawEml && includeOriginal(files)) messages.add('Original omitted by upload limits');
-      const report = [...tagError ? [`Tags omitted (${tagError}): ${tags.join(', ')}`] : [], ...messages].join('\n');
-      if (report) {
-        const value = fieldText(report);
-        // Escaped control characters can use six JSON bytes per input byte.
-        fields.importWarnings = bytes(value) > 15 * 1024 ? truncateUtf8(value, 2048) : value;
-      }
+    archive: actions.archive, tags, files: files(), incomplete,
+    original: () => hashed({ filename: 'message.eml', contentType: 'message/rfc822', bytes: new Uint8Array(raw) }),
+    create(uploaded: ReadonlyMap<string, string>, rawEml?: string, tagError?: string) {
+      const report = [...tagError ? [`Tags omitted (${tagError}): ${tags.join(', ')}`] : [], ...warnings];
+      if (files().some(part => !uploaded.has(part.hash))) report.push('Files were omitted by the upload size limit.');
       return {
-        title, body, tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
-        field_values: encodeEmail(fields, ids),
+        title, body: prepareEmailBody(parsed.body), tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
+        field_values: encodeEmail({
+          ...fields(part => uploaded.get(part.hash), rawEml),
+          importWarnings: report.length ? fieldText(report.join('\n')) : undefined,
+        }, ids),
       };
     },
   };

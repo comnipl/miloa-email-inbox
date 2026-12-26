@@ -2,7 +2,7 @@ import { resolveAccount, type WorkerConfig } from '@inbox/schema';
 import type { ParsedMail } from './parseMail';
 
 export type Receipt = { rawKey: string; rcptTo: string; mailFrom: string; receivedAt: number };
-export type Identity = { account: string; thread_id: string; message_id: string | null };
+export type Identity = { account: string; thread_id: string; message_id: string };
 export type Mail = {
   id: number;
   raw_key: string;
@@ -19,23 +19,6 @@ export type Mail = {
 
 type State = 'queued' | 'failed' | 'done' | 'duplicate';
 type Gate = { until: number; error: string } & ({ kind: 'pause' } | { kind: 'wait'; count: number });
-
-async function dedupKey(account: string, mail: ParsedMail, raw: ArrayBuffer) {
-  const key = [account, mail.messageId, mail.fromAddress?.toLowerCase(), mail.sentAt];
-  if (!mail.messageId) {
-    const bytes = new Uint8Array(raw);
-    let start = 0;
-    for (let i = 0; i < bytes.length; i++) {
-      if (bytes[i] === 10 && (bytes[i + 1] === 10 || (bytes[i + 1] === 13 && bytes[i + 2] === 10))) {
-        start = i + (bytes[i + 1] === 10 ? 2 : 3);
-        break;
-      }
-    }
-    const hash = await crypto.subtle.digest('SHA-256', bytes.subarray(start));
-    key.push(btoa(String.fromCharCode(...new Uint8Array(hash))), mail.subject);
-  }
-  return JSON.stringify(key);
-}
 
 export class Ledger {
   private readonly sql: SqlStorage;
@@ -91,10 +74,11 @@ export class Ledger {
     this.sql.exec('UPDATE mail SET starts = 0 WHERE id = ?', id);
   }
 
-  async identify(row: Mail, config: WorkerConfig, parsed: ParsedMail, raw: ArrayBuffer): Promise<Identity | undefined> {
+  identify(row: Mail, config: WorkerConfig, parsed: ParsedMail): Identity | undefined {
     if (row.thread_id !== null) return row;
     const account = resolveAccount(config.accounts, row.rcpt_to)?.name ?? row.rcpt_to.toLowerCase();
-    const key = await dedupKey(account, parsed, raw);
+    const { messageId } = parsed;
+    const key = JSON.stringify([account, messageId, parsed.fromAddress?.toLowerCase(), parsed.sentAt]);
     return this.storage.transactionSync(() => {
       const duplicate = this.sql.exec<{ id: number }>('SELECT id FROM mail WHERE dedup_key = ?', key).next().value;
       if (duplicate) {
@@ -106,7 +90,7 @@ export class Ledger {
       const lookup = (id: string) => this.sql.exec<{ thread_id: string; arrived: number }>(
         'SELECT thread_id, arrived FROM message_ref WHERE account = ? AND message_id = ?', account, id,
       ).next().value;
-      const own = parsed.messageId ? lookup(parsed.messageId) : undefined;
+      const own = lookup(messageId);
       let thread = own?.arrived === 0 ? own.thread_id : undefined;
       const refs = parsed.references ?? [];
       const parents = (refs.length > 100 ? [refs[0]!, ...refs.slice(-99)] : refs.slice()).reverse();
@@ -116,14 +100,11 @@ export class Ledger {
         thread = lookup(parent)?.thread_id;
       }
       thread ??= crypto.randomUUID();
-      if (parsed.messageId) {
-        this.sql.exec(`INSERT INTO message_ref VALUES (?, ?, ?, 1)
-          ON CONFLICT(account, message_id) DO UPDATE SET arrived = 1`, account, parsed.messageId, thread);
-      }
+      this.sql.exec(`INSERT INTO message_ref VALUES (?, ?, ?, 1)
+        ON CONFLICT(account, message_id) DO UPDATE SET arrived = 1`, account, messageId, thread);
       for (const parent of parents) {
         this.sql.exec('INSERT OR IGNORE INTO message_ref VALUES (?, ?, ?, 0)', account, parent, thread);
       }
-      const messageId = parsed.messageId ?? null;
       this.sql.exec('UPDATE mail SET account = ?, message_id = ?, thread_id = ?, dedup_key = ? WHERE id = ?',
         account, messageId, thread, key, row.id);
       return { account, thread_id: thread, message_id: messageId };

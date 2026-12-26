@@ -7,6 +7,7 @@ import { settings } from './worker';
 import { Fake, id, ids, type Call } from './fake';
 
 vi.mock('../src/parseMail', () => ({ parseMail: vi.fn() }));
+const { parseMail: parseReal } = await vi.importActual<{ parseMail: typeof parseMail }>('../src/parseMail');
 
 const accounts = [
   { name: 'One', address: 'one@example.com', recipients: ['one@example.com'] },
@@ -15,7 +16,7 @@ const accounts = [
 const archive = { all: [{ field: 'account', op: 'exists' }], actions: [{ type: 'archive' }] };
 const mail: ParsedMail = {
   subject: 'private subject', fromAddress: 'sender@example.com', body: 'private body', snippet: 'snippet',
-  messageId: 'message', attachments: [], inlineAssets: [], warnings: [],
+  messageId: 'message', attachments: [], inlineAssets: [], warnings: [], needsRawEml: false,
 };
 const part = (filename: string) => ({ filename, contentType: 'text/plain', bytes: new TextEncoder().encode(filename) });
 const rich = {
@@ -82,7 +83,7 @@ test('recovers a lost create response, even behind an empty search page', async 
 
 test('aborting the object on either side of every external operation preserves one complete entry', { timeout: 20_000 }, async () => {
   settings.INBOX_CONFIG = { accounts, rules: [archive], rawEml: 'always' };
-  vi.mocked(parseMail).mockResolvedValue(rich);
+  vi.mocked(parseMail).mockImplementation(async (_, options) => ({ ...rich, needsRawEml: options?.includeRawEml === true }));
   const get = settings.RAW.get.bind(settings.RAW);
   vi.spyOn(settings.RAW, 'get').mockImplementation(key => fake.external('get', () => get(key)));
 
@@ -206,12 +207,11 @@ test('a pause during cleanup ends without a queued message', async () => {
   expect(await settings.RAW.head('first')).toBeNull();
 });
 
-test('searches for an absent Message-ID before replacing a failed create', async () => {
+test('searches before replacing a failed create', async () => {
   failOnce('create', 502);
-  await deliver({ ...mail, messageId: undefined }, 'original');
+  await deliver(mail, 'original');
   await run(60_000);
   expect(fake.calls.filter(call => call !== 'schema')).toEqual(['create', 'search', 'create']);
-  expect(fake.searches[0]?.filter.conditions.at(-1)).toEqual({ kind: 'is_null', field_id: ids.fields.messageId });
   expect(fake.entries).toHaveLength(1);
 });
 
@@ -241,12 +241,15 @@ test('simultaneous receipts, repeated registration and redelivery after deletion
   expect(email(1).threadId).not.toBe(email().threadId);
 });
 
-test('without an ID, only the body, subject, account, sender and date identify a resend', async () => {
-  const parsed = { ...mail, messageId: undefined };
-  await deliver(parsed, 'first');
-  await deliver(parsed, 'resent', undefined, 'Received: new\n\nbody');
-  await deliver(parsed, 'changed', undefined, 'Subject: test\r\n\r\nother');
-  await deliver({ ...parsed, subject: 'another' }, 'subject');
+test('mail without a Message-ID is recognized when a relay delivers it again', async () => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  const raw = (subject: string, body = 'hello') => `From: a@example.com\r\nSubject: ${subject}\r\n\r\n${body}`;
+  for (const [key, content] of Object.entries({
+    first: raw('one'), resent: 'Received: from relay\r\n' + raw('one'), subject: raw('two'), body: raw('one', 'bye'),
+  })) {
+    await receive(key, undefined, content);
+    await run();
+  }
   expect((await status()).counts).toMatchObject({ duplicate: 1, done: 3 });
 });
 
@@ -288,7 +291,7 @@ test.each([400, 413, 'max_size'])('upload refusal %s preserves the original with
   if (typeof code === 'number') failOnce('put', code);
   else fake.maxSize = 30;
   await deliver({ ...mail, attachments: [part('x'.repeat(50))] }, 'first');
-  expect(email().attachments).toBeUndefined();
+  expect(email().attachments).toEqual([]);
   expect(email().importWarnings).toContain('omitted');
   expect(email().rawEml).toBeDefined();
 });
@@ -298,8 +301,8 @@ test.each(['file_missing', 'file_not_ready'])('%s invalidates the corresponding 
   await deliver(rich, 'first');
   await run(30_000);
   expect(email().htmlBody).toBe(id(103));
-  expect(email().attachments).toEqual([id(102)]);
-  expect(email().inlineAssets?.[0]?.file).toBe(id(101));
+  expect(email().attachments).toEqual([id(101)]);
+  expect(email().inlineAssets?.[0]?.file).toBe(id(102));
 });
 
 test.each([429, 503, 'body'])('waits globally on %s and automatically resumes', async code => {
@@ -434,48 +437,52 @@ test.each([401, 429, 500, 403, 404])('archive %i never recreates the entry', asy
   expect((await status()).counts.done).toBe(1);
 });
 
-test.each(['throw', 'abort'])('parser %s falls back to the envelope and raw file', async mode => {
-  await receive();
+test.each(['throw', 'abort'])('parser %s falls back to the headers and the original', async mode => {
+  const raw = 'Subject: kept\r\nMessage-ID: <kept@example.com>\r\n\r\nbody';
+  await receive('original', undefined, raw);
+  let crash: (() => void) | undefined;
+  vi.mocked(parseMail).mockImplementation(async (bytes, options) => {
+    if (options?.headersOnly) return parseReal(bytes, options);
+    crash?.();
+    throw new Error('private body');
+  });
   if (mode === 'abort') {
     for (let i = 0; i < 3; i++) {
-      await runInDurableObject(stub(), (_, state) => {
-        vi.mocked(parseMail).mockImplementation(async () => {
-          state.abort('parser crash');
-          return mail;
-        });
-      });
+      await runInDurableObject(stub(), (_, state) => { crash = () => state.abort('parser crash'); });
       await expect(runDurableObjectAlarm(stub())).rejects.toThrow();
     }
-    vi.mocked(parseMail).mockResolvedValue(mail);
-  } else vi.mocked(parseMail).mockRejectedValue(new Error('private body'));
+  }
   await run();
-  expect(email()).toMatchObject({ fromAddress: 'envelope@example.com', to: ['one@example.com'] });
-  expect(email().importWarnings).toContain('parsing failed');
-  expect(fake.files.get(email().rawEml!)?.filename).toBe('message.eml');
-  expect(fake.entries[0]?.title).toBe('(No Subject)');
+  expect(fake.entries[0]).toMatchObject({ title: 'kept', body: '' });
+  expect(email()).toMatchObject({ fromAddress: 'envelope@example.com', messageId: 'kept@example.com' });
+  expect(email().importWarnings).toBe('Only headers were imported.');
+  expect(fake.files.get(email().rawEml!)).toMatchObject({ filename: 'message.eml', data: raw });
+  expect(logs.join(' ')).not.toContain('private body');
 });
 
-test('bounds the encoded field values, title, file metadata and number of distinct files', async () => {
-  const filename = '😀'.repeat(255) + '.csv';
-  const attachments = [part(filename), { ...part('empty'), filename: '', contentType: '' },
-    ...Array.from({ length: 256 }, (_, n) => part('report' + n))];
+test('keeps field values and the title within the entry limits', async () => {
   await deliver({
-    ...mail, subject: '   ' + '😀'.repeat(1300), attachments,
-    references: Array(80).fill('日'.repeat(1024)), to: ['one@example.com'], cc: ['two@example.com'],
+    ...mail, subject: '😀'.repeat(1300), references: Array(80).fill('日'.repeat(1024)),
+    to: ['one@example.com'], cc: ['two@example.com'], attachments: [part('kept')],
+    warnings: ['\u0001'.repeat(5000)],
   }, 'big');
-  expect(new TextEncoder().encode(JSON.stringify(fake.entries[0]?.field_values)).length).toBeLessThanOrEqual(256 * 1024);
-  expect(fake.entries[0]?.title).toBe('😀'.repeat(1024));
+  const { title, field_values } = fake.entries[0]!;
+  expect(new TextEncoder().encode(JSON.stringify(field_values)).length).toBeLessThanOrEqual(256 * 1024);
+  expect(title).toBe('😀'.repeat(1024));
   expect(email().references!.length).toBeLessThan(80);
-  expect(email().to).toEqual(['one@example.com']);
-  expect(email().cc).toEqual(['two@example.com']);
-  expect(email().attachments).toHaveLength(255);
-  expect(fake.files.size).toBe(256);
-  expect(fake.files.get(email().attachments![0]!)?.filename).toBe('😀'.repeat(251) + '.csv');
-  expect(fake.files.get(email().attachments![1]!)).toMatchObject({
-    filename: 'attachment', content_type: 'application/octet-stream',
-  });
-  expect(email().importWarnings).toContain('limit');
+  expect(email()).toMatchObject({ to: ['one@example.com'], cc: ['two@example.com'] });
+  expect(email().attachments).toHaveLength(1);
   expect(email().rawEml).toBeDefined();
+});
+
+test('a full set of files gives up one slot when the original must be kept', async () => {
+  const attachments = Array.from({ length: 256 }, (_, n) => part('report' + n));
+  await deliver({ ...mail, attachments }, 'complete');
+  expect(email().attachments).toHaveLength(256);
+  await deliver({ ...mail, messageId: 'long', fromName: 'x'.repeat(5000), attachments }, 'partial');
+  expect(email(1).attachments).toHaveLength(255);
+  expect(email(1).rawEml).toBeDefined();
+  expect(email(1).importWarnings).toContain('make room');
 });
 
 test('identical files share a slot while equal bytes with different metadata stay separate', async () => {

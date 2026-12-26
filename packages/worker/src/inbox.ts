@@ -1,10 +1,10 @@
 import { DurableObject } from 'cloudflare:workers';
 import { parseEmailIds, parseWorkerConfig, type EmailIds, type WorkerConfig } from '@inbox/schema';
-import { draft } from './entry';
+import { draft, type HashedPart } from './entry';
 import type { Env } from './index';
 import { Ledger, type Mail, type Receipt } from './ledger';
 import { errorName, Failure, Miloa } from './miloa';
-import { parseMail, type MailPart, type ParsedMail } from './parseMail';
+import { parseMail, type ParsedMail } from './parseMail';
 
 const json = (value: unknown): unknown => typeof value === 'string' ? JSON.parse(value) : value;
 const minute = 60_000;
@@ -106,32 +106,33 @@ export class Inbox extends DurableObject<Env> {
       if (error instanceof Failure) throw error;
       throw new Failure('raw', 'retry', 'read_failed');
     }
+    const includeRawEml = config.rawEml === 'always';
     let parsed: ParsedMail;
     try {
-      if (row.starts > 3) throw new Error('repeated_abort');
-      parsed = await parseMail(raw);
+      // Three attempts that never returned suggest that this message exhausts the isolate.
+      parsed = await parseMail(raw, { includeRawEml, headersOnly: row.starts > 3 });
     } catch (error) {
       console.error(JSON.stringify({ stage: 'parse', code: errorName(error), id }));
-      parsed = {
-        fromAddress: row.mail_from, to: [row.rcpt_to], subject: '', body: '', snippet: '',
-        attachments: [], inlineAssets: [], warnings: ['Mail parsing failed'],
-      };
+      parsed = await parseMail(raw, { headersOnly: true });
     }
-    const identity = await this.ledger.identify(row, config, parsed, raw);
+    const identity = this.ledger.identify(row, config, parsed);
     if (!identity) return;
     const entry = await draft(parsed, raw, row, identity, config, ids);
-    const upload = async (part: MailPart & { hash: string }) => {
+    const upload = async (part: HashedPart) => {
       const previous = this.ledger.file(id, part.hash);
       if (previous) return previous;
       const uploaded = await api.upload(part);
       if (uploaded) this.ledger.saveFile(id, part.hash, uploaded);
       return uploaded;
     };
-    const files = new Map<string, string | undefined>();
-    for (const part of entry.parts) {
-      if (!files.has(part.hash)) files.set(part.hash, await upload(part));
+    const files = new Map<string, string>();
+    let incomplete = entry.incomplete;
+    for (const part of entry.files) {
+      const file = await upload(part);
+      if (file) files.set(part.hash, file);
+      else incomplete = true;
     }
-    const rawEml = entry.includeOriginal(files) ? await upload(await entry.original()) : undefined;
+    const rawEml = incomplete ? await upload(await entry.original()) : undefined;
     let tagError: string | undefined;
     for (;;) {
       const payload = entry.create(files, rawEml, tagError);

@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["packages/schema/src", "packages/plugin/src", "packages/plugin/vite.config.ts", "scripts"]
+  "include": ["packages/schema/src", "packages/worker/src/*.test.ts", "packages/plugin/src", "packages/plugin/vite.config.ts", "scripts"]
 }

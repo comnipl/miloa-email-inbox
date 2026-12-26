@@ -127,8 +127,7 @@ export class Miloa {
       { kind: 'has_tag', tag_id: tagId },
       eq(fields.account, 'text', fieldText(identity.account)),
       eq(fields.receivedAt, 'date_time', new Date(receivedAt).toISOString()),
-      identity.message_id === null ? { kind: 'is_null', field_id: fields.messageId }
-        : eq(fields.messageId, 'text', fieldText(identity.message_id)),
+      eq(fields.messageId, 'text', fieldText(identity.message_id)),
     ] };
     let cursor: string | null | undefined;
     do {
