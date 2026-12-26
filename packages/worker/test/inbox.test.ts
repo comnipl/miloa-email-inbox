@@ -831,8 +831,11 @@ test('only retained originals can be reimported and failed updates resume withou
   expect(await stub().reimport(entry.id)).toBe(1);
   await run();
   expect((await status()).counts.failed).toBe(1);
-  expect(await stub().retry()).toBe(1);
+  await receive('duplicate');
   await run(86_400_000);
+  expect(await settings.RAW.head('original')).not.toBeNull();
+  expect(await stub().retry()).toBe(1);
+  await run();
   expect(fake.entries).toHaveLength(1);
   expect(fake.calls.filter(call => call === 'fields')).toHaveLength(2);
   expect(await stub().reimport(entry.id)).toBe(0);
@@ -950,4 +953,20 @@ test('reimport repairs lost attachment PUTs without writing the body twice', asy
   expect(fake.files.get(email().htmlBody!)?.data).toBe('<b>hi</b>');
   expect(fake.files.get(email().attachments![0]!)?.data).toBe('report');
   expect(fake.files.get(email().inlineAssets![0]!.file)?.data).toBe('picture');
+});
+
+test('removing the Email tag between read and PATCH fails only that reimport', async () => {
+  await deliver(mail, 'original');
+  expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
+  fake.intercept = call => {
+    if (call !== 'fields') return;
+    fake.entries[0]!.tag_ids = [];
+    return Response.json({
+      error: 'entry_rejected', problem: { code: 'invalid_value', fault: 'unknown_field', path: [ids.fields.snippet] },
+    }, { status: 400 });
+  };
+  await run();
+  expect(await status()).toMatchObject({ gate: null, counts: { failed: 1 } });
+  await deliver({ ...mail, messageId: 'next' }, 'next');
+  expect(email(1).messageId).toBe('next');
 });

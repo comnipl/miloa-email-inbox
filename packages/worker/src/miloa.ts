@@ -45,7 +45,7 @@ function classify(stage: Stage, response: Response, data: Problem) {
     return new Failure(stage, 'wait', safeCode, status,
       until === undefined ? undefined : Math.min(Math.max(until, Date.now() + 1000), Date.now() + 86_400_000));
   }
-  if (stage === 'reimport' && (status === 403 || status === 409)) {
+  if (stage === 'reimport' && (status === 403 || status === 409 || (status === 400 && code === 'unknown_field'))) {
     return new Failure(stage, status === 409 && code === 'entry_changed' ? 'retry' : 'reject', safeCode, status);
   }
   if (status >= 500 || status === 408 || (stage === 'put' && status === 404)) {
