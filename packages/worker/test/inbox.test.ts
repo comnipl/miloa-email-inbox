@@ -1,0 +1,711 @@
+import { reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { decodeEmail } from '@inbox/schema';
+import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest';
+import worker, { Inbox } from '../src';
+import { parseMail, type ParsedMail } from '../src/parseMail';
+import { settings } from './worker';
+import { Fake, id, ids, type Call } from './fake';
+
+vi.mock('../src/parseMail', () => ({ parseMail: vi.fn() }));
+const { parseMail: parseReal } = await vi.importActual<{ parseMail: typeof parseMail }>('../src/parseMail');
+
+const accounts = [
+  { name: 'One', address: 'one@example.com', recipients: ['one@example.com'] },
+  { name: 'Two', address: 'two@example.com', recipients: ['two@example.com'] },
+];
+const archive = { all: [{ field: 'account', op: 'exists' }], actions: [{ type: 'archive' }] };
+const mail: ParsedMail = {
+  subject: 'private subject', fromAddress: 'sender@example.com', body: 'private body', snippet: 'snippet',
+  messageId: 'message', attachments: [], inlineAssets: [], warnings: [], needsRawEml: false,
+};
+const part = (filename: string) => ({ filename, contentType: 'text/plain', bytes: new TextEncoder().encode(filename) });
+const rich = {
+  ...mail, html: '<b>hi</b>', attachments: [part('report')], inlineAssets: [{ ...part('picture'), contentId: 'cid' }],
+};
+let name: string;
+const stub = () => settings.INBOX.getByName(name);
+const status = () => stub().status();
+const email = (i = 0) => decodeEmail(fake.entries[i]!.field_values, ids);
+const logs: string[] = [];
+let fake: Fake;
+let now: number;
+
+async function receive(key = 'original', rcptTo = 'one@example.com', raw = 'Subject: test\r\n\r\nbody') {
+  await settings.RAW.put(key, raw);
+  await stub().register({ rawKey: key, rcptTo, mailFrom: 'envelope@example.com', receivedAt: now });
+}
+
+async function run(ms = 0) {
+  now += ms;
+  expect(await runDurableObjectAlarm(stub())).toBe(true);
+}
+
+beforeEach(async () => {
+  name = 'inbox';
+  await reset();
+  fake = new Fake();
+  now = Date.UTC(2035, 0, 1);
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  vi.stubGlobal('fetch', fake.fetch);
+  vi.mocked(parseMail).mockReset().mockResolvedValue(mail);
+  settings.INBOX_CONFIG = { accounts, rules: [] };
+  settings.EMAIL_IDS = ids;
+  logs.length = 0;
+  vi.stubGlobal('console', { ...console, error: (line: string) => logs.push(line) });
+});
+
+afterAll(reset);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+test('recovers a lost create response, even behind an empty search page', async () => {
+  fake.loseResponse = fake.emptyPage = true;
+  await receive();
+  await run();
+  expect(fake.entries).toHaveLength(1);
+  await run(30_000);
+  expect(fake.searches).toHaveLength(0);
+  expect((await status()).messages[0]).toMatchObject({ attempts: 1, stage: 'search' });
+  await run(30_000);
+  expect(fake.searches.map(page => page.cursor)).toEqual([undefined, 'second']);
+  expect(fake.searches[0]).toMatchObject({ archived: 'include', include_deleted: true, filter: {
+    kind: 'and', conditions: [
+      { kind: 'has_tag', tag_id: ids.tagId }, { field_id: ids.fields.account },
+      { field_id: ids.fields.receivedAt }, { field_id: ids.fields.messageId },
+    ],
+  } });
+  expect(fake.entries).toHaveLength(1);
+  expect((await status()).counts.done).toBe(1);
+});
+
+test('aborting the object on either side of every external operation preserves one complete entry', { timeout: 20_000 }, async () => {
+  settings.INBOX_CONFIG = { accounts, rules: [archive], rawEml: 'always' };
+  vi.mocked(parseMail).mockImplementation(async (_, options) => ({ ...rich, needsRawEml: options?.includeRawEml === true }));
+  const get = settings.RAW.get.bind(settings.RAW);
+  vi.spyOn(settings.RAW, 'get').mockImplementation(key => fake.external('get', () => get(key)));
+
+  async function scenario(n?: number, when?: 'before' | 'after') {
+    name = crypto.randomUUID();
+    fake = new Fake();
+    vi.stubGlobal('fetch', fake.fetch);
+    fake.loseResponse = true;
+    await receive();
+    let aborted = false;
+    let restarted = false;
+    const first = await runInDurableObject(stub(), (instance, state) => {
+      fake.boundary = async side => {
+        // In-process fetch doubles bypass workerd's network output gate.
+        if (side === 'before') await state.storage.sync();
+        if (fake.calls.length === n && side === when) {
+          aborted = true;
+          state.abort('simulated crash');
+        }
+      };
+      return instance;
+    });
+    for (let step = 0; step < 5 && !(await status()).counts.done; step++) {
+      try {
+        await run(step ? 300_000 : 0);
+      } catch (error) {
+        if (!aborted || restarted) throw error;
+        restarted = true;
+        fake.boundary = undefined;
+        expect(await runInDurableObject(stub(), instance => instance !== first)).toBe(true);
+      }
+    }
+    expect(restarted).toBe(n !== undefined);
+    expect((await status()).counts.done).toBe(1);
+    expect(fake.entries).toHaveLength(1);
+    expect(fake.entries[0]?.archived).toBe(true);
+    const result = email();
+    expect(result.inlineAssets?.[0]?.contentId).toBe('cid');
+    expect([result.htmlBody, result.attachments?.[0], result.inlineAssets?.[0]?.file, result.rawEml]
+      .map(file => file && fake.files.get(file)?.data)).toEqual(['<b>hi</b>', 'report', 'picture', 'Subject: test\r\n\r\nbody']);
+    return fake.calls;
+  }
+
+  const trace = await scenario();
+  expect(new Set(trace)).toEqual(new Set(['schema', 'get', 'link', 'put', 'create', 'search', 'archive']));
+  for (const [index, call] of trace.entries()) {
+    for (const side of ['before', 'after'] as const) {
+      try {
+        await scenario(index + 1, side);
+      } catch (cause) {
+        throw new Error(`${side} ${call} #${index + 1}`, { cause });
+      }
+    }
+  }
+});
+
+async function deliver(parsed: ParsedMail, key: string, account?: string, raw?: string) {
+  vi.mocked(parseMail).mockResolvedValue(parsed);
+  await receive(key, account, raw);
+  await run();
+}
+
+function failOnce(call: Call, status: number, body = {}, headers?: HeadersInit) {
+  fake.intercept = current => {
+    if (current !== call) return;
+    fake.intercept = undefined;
+    return Response.json(body, { status, headers });
+  };
+}
+
+test.each(['tag', 'field'])('losing the %s after an unanswered create pauses instead of creating again', async lost => {
+  const tag = fake.tag!;
+  fake.loseResponse = true;
+  await deliver(mail, 'first');
+  fake.tag = lost === 'tag' ? undefined
+    : { ...tag, fields: tag.fields.filter(field => field.field_id !== ids.fields.account) };
+  await run(60_000);
+  expect((await status()).gate?.kind).toBe('pause');
+  fake.tag = tag;
+  await run(900_000);
+  expect(fake.entries).toHaveLength(1);
+  expect((await status()).counts.done).toBe(1);
+});
+
+test('a later refusal keeps an earlier unanswered create in doubt', async () => {
+  fake.loseResponse = true;
+  await deliver(mail, 'first');
+  const [entry] = fake.entries.splice(0);
+  failOnce('create', 403);
+  await run(60_000);
+  expect((await status()).messages[0]?.stage).toBe('search');
+  fake.entries.push(entry!);
+  await run(900_000);
+  expect(fake.entries).toHaveLength(1);
+  expect((await status()).counts.done).toBe(1);
+});
+
+test('a finished pause leaves nothing behind when no import follows it', async () => {
+  settings.INBOX_CONFIG = '{';
+  await deliver(mail, 'first');
+  settings.INBOX_CONFIG = { accounts, rules: [] };
+  await run(900_000);
+  settings.INBOX_CONFIG = '{';
+  await deliver(mail, 'again');
+  expect((await status()).gate?.kind).toBe('pause');
+  settings.INBOX_CONFIG = { accounts, rules: [] };
+  await run(900_000);
+  expect(await status()).toMatchObject({ gate: null, counts: { done: 1, duplicate: 1 } });
+});
+
+test('a pause during cleanup ends without a queued message', async () => {
+  settings.INBOX_CONFIG = { accounts, rules: [], rawRetentionDays: 1 };
+  await deliver(mail, 'first');
+  const config = settings.INBOX_CONFIG;
+  settings.INBOX_CONFIG = '{';
+  await run(86_400_000);
+  expect((await status()).gate?.kind).toBe('pause');
+  settings.INBOX_CONFIG = config;
+  await run(900_000);
+  expect((await status()).gate).toBeNull();
+  expect(await settings.RAW.head('first')).toBeNull();
+});
+
+test('searches before replacing a failed create', async () => {
+  failOnce('create', 502);
+  await deliver(mail, 'original');
+  await run(60_000);
+  expect(fake.calls.filter(call => call !== 'schema')).toEqual(['create', 'search', 'create']);
+  expect(fake.entries).toHaveLength(1);
+});
+
+test('the saved identity survives changes to account resolution and parsing between attempts', async () => {
+  failOnce('put', 500);
+  await deliver(rich, 'first');
+  settings.INBOX_CONFIG = { accounts: [accounts[1]], rules: [] };
+  vi.mocked(parseMail).mockResolvedValue({ ...mail, messageId: 'different' });
+  await run(30_000);
+  expect(email()).toMatchObject({ account: 'One', messageId: 'message' });
+  expect(email().importWarnings).toBeUndefined();
+  settings.INBOX_CONFIG = { accounts, rules: [] };
+  await deliver(mail, 'second');
+  expect(fake.entries).toHaveLength(1);
+});
+
+test('simultaneous receipts, repeated registration and redelivery after deletion are idempotent', async () => {
+  await Promise.all([receive('same'), receive('same'), receive('other')]);
+  expect((await status()).counts.queued).toBe(2);
+  await run();
+  fake.entries[0]!.deleted = true;
+  await run();
+  await deliver(mail, 'again');
+  expect((await status()).counts).toMatchObject({ duplicate: 2, done: 1 });
+  await deliver({ ...mail, fromAddress: 'different@example.com' }, 'different');
+  expect(fake.entries).toHaveLength(2);
+  expect(email(1).receivedAt).not.toBe(email().receivedAt);
+  expect(email(1).threadId).not.toBe(email().threadId);
+});
+
+test('mail without a Message-ID is recognized when a relay delivers it again', async () => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  const raw = (subject: string, body = 'hello') => `From: a@example.com\r\nSubject: ${subject}\r\n\r\n${body}`;
+  for (const [key, content] of Object.entries({
+    first: raw('one'), resent: 'Received: from relay\r\n' + raw('one'), subject: raw('two'), body: raw('one', 'bye'),
+  })) {
+    await receive(key, undefined, content);
+    await run();
+  }
+  expect((await status()).counts).toMatchObject({ duplicate: 1, done: 3 });
+});
+
+test.each(['abc', 'acb', 'bac', 'bca', 'cab', 'cba'])('threads a three-generation conversation delivered %s', async order => {
+  const family: Record<string, ParsedMail> = {
+    a: { ...mail, messageId: 'a' },
+    b: { ...mail, messageId: 'b', inReplyTo: 'a' },
+    c: { ...mail, messageId: 'c', inReplyTo: 'b', references: ['a', 'b'] },
+  };
+  for (const key of order) await deliver(family[key]!, key);
+  expect(fake.entries).toHaveLength(3);
+  expect(email(1).threadId).toBe(email().threadId);
+  expect(email(2).threadId).toBe(email().threadId);
+});
+
+test('preserves both established threads and scopes references to their account', async () => {
+  await deliver(mail, 'one');
+  await deliver({ ...mail, messageId: 'other' }, 'two');
+  await deliver({ ...mail, messageId: 'bridge', inReplyTo: 'other', references: ['message'] }, 'bridge');
+  await deliver({ ...mail, messageId: 'reply', references: ['other', 'message'] }, 'reply');
+  await deliver(mail, 'third', 'two@example.com');
+  expect(email(2).threadId).toBe(email(1).threadId);
+  expect(email(3).threadId).toBe(email().threadId);
+  expect(new Set([email().threadId, email(1).threadId, email(4).threadId]).size).toBe(3);
+});
+
+test.each([404, 500])('PUT %i retries only the affected mail, allowing later arrivals through', async code => {
+  failOnce('put', code);
+  await deliver(rich, 'one');
+  await deliver({ ...mail, messageId: 'other' }, 'two');
+  expect(email().messageId).toBe('other');
+  vi.mocked(parseMail).mockResolvedValue(rich);
+  await run(30_000);
+  expect(email(1).attachments).toHaveLength(1);
+  expect((await status()).counts.done).toBe(2);
+});
+
+test.each([400, 413, 'max_size'])('upload refusal %s preserves the original with a warning', async code => {
+  if (typeof code === 'number') failOnce('put', code);
+  else fake.maxSize = 30;
+  await deliver({ ...mail, attachments: [part('x'.repeat(50))] }, 'first');
+  expect(email().attachments).toEqual([]);
+  expect(email().importWarnings).toContain('omitted');
+  expect(email().rawEml).toBeDefined();
+});
+
+test('an original over the upload limit is reported', async () => {
+  fake.maxSize = 10;
+  await deliver({ ...mail, needsRawEml: true }, 'first');
+  expect(email().rawEml).toBeUndefined();
+  expect(email().importWarnings).toBe('The original was omitted by the upload size limit.');
+});
+
+test.each(['file_missing', 'file_not_ready'])('%s invalidates the corresponding uploaded file', async code => {
+  failOnce('create', 400, { error: 'entry_rejected', problem: { code, file_id: id(100) } });
+  await deliver(rich, 'first');
+  await run(30_000);
+  expect(email().htmlBody).toBe(id(103));
+  expect(email().attachments).toEqual([id(101)]);
+  expect(email().inlineAssets?.[0]?.file).toBe(id(102));
+});
+
+test.each([429, 503, 'body'])('waits globally on %s and automatically resumes', async code => {
+  const until = now + 93_000;
+  if (typeof code === 'string') failOnce('create', 429, { retry_after: 93 });
+  else failOnce('create', code, {}, { 'Retry-After': code === 429 ? '93' : new Date(until).toUTCString() });
+  await deliver(mail, 'first');
+  expect((await status()).gate).toMatchObject({ kind: 'wait', until });
+  await receive('second');
+  vi.mocked(parseMail).mockResolvedValue({ ...mail, messageId: 'other' });
+  await run(92_999);
+  expect(fake.entries).toHaveLength(0);
+  await run(1);
+  expect(email().messageId).toBe('other');
+  expect((await status()).gate).toBeNull();
+  vi.mocked(parseMail).mockResolvedValue(mail);
+  await run();
+  expect(fake.entries).toHaveLength(2);
+});
+
+test.each([401, 403, 404, 'unknown_tag', 'type_mismatch', 'config', 'ids'])('pauses and recovers after %s', async code => {
+  if (code === 'config') settings.INBOX_CONFIG = '{';
+  else if (code === 'ids') settings.EMAIL_IDS = {};
+  else if (typeof code === 'number') failOnce('create', code);
+  else failOnce('create', 400, { error: 'entry_rejected', problem: code === 'unknown_tag'
+    ? { code } : { code: 'invalid_value', fault: code } });
+  await deliver(mail, 'first');
+  expect((await status()).gate).toMatchObject({ kind: 'pause', until: now + 900_000 });
+  settings.INBOX_CONFIG = JSON.stringify({ accounts, rules: [] });
+  settings.EMAIL_IDS = JSON.stringify(ids);
+  await run(899_999);
+  expect(fake.entries).toHaveLength(0);
+  await run(1);
+  expect(fake.entries).toHaveLength(1);
+  expect((await status()).gate).toBeNull();
+});
+
+test.each([400, 403])('a refused tag (%i) falls back to Email and retains all matching actions', async code => {
+  const tagId = id(80);
+  settings.INBOX_CONFIG = { accounts, rules: [archive, {
+    all: [
+      { field: 'subject', op: 'contains', value: 'PRIVATE' },
+      { field: 'cc', op: 'domain', value: 'EXAMPLE.COM' },
+      { field: 'to', op: 'equals', value: 'TWO@EXAMPLE.COM' },
+    ],
+    actions: [{ type: 'addTag', tagId }, { type: 'star' }],
+  }, {
+    all: [{ field: 'fromAddress', op: 'domain', value: 'example.com' }],
+    actions: [{ type: 'read' }],
+  }] };
+  failOnce('create', code, { error: 'forbidden' });
+  await deliver({ ...mail, cc: ['user@test.com', 'a@example.com'], to: ['one@example.com', 'two@example.com'] }, 'first');
+  expect(fake.entries).toHaveLength(1);
+  expect(fake.entries[0]).toMatchObject({ archived: true, tag_ids: [ids.tagId] });
+  expect(email()).toMatchObject({ read: true, starred: true });
+  expect(email().importWarnings).toBe(`Tags omitted (forbidden): ${tagId}`);
+});
+
+test.each([[408, {}], [400, { error: 'entry_rejected', problem: { code: 'file_not_ready' } }]])(
+  'a temporary refusal (%i) keeps the rule tags', async (code, body) => {
+    const tagId = id(80);
+    settings.INBOX_CONFIG = { accounts, rules: [{ ...archive, actions: [{ type: 'addTag', tagId }] }] };
+    failOnce('create', code, body);
+    await deliver(mail, 'first');
+    await run(60_000);
+    expect(fake.entries.map(entry => entry.tag_ids)).toEqual([[ids.tagId, tagId]]);
+    expect(email().importWarnings).toBeUndefined();
+  });
+
+test.each([
+  ['0', 1000], ['999999999', 86_400_000], ['Thu, 01 Jan 1970 00:00:00 GMT', 1000],
+])('bounds Retry-After %s', async (seconds, wait) => {
+  failOnce('link', 503, {}, { 'Retry-After': seconds });
+  await deliver(rich, 'first');
+  const { gate, messages } = await status();
+  expect(gate?.until).toBe(now + wait);
+  expect(messages[0]?.next_at).toBe(now + Math.max(wait, 30_000));
+});
+
+test('a long snippet alone is not a partial import', async () => {
+  await deliver({ ...mail, snippet: 'x'.repeat(2000) }, 'first');
+  expect(email().snippet).toHaveLength(1024);
+  expect(email().importWarnings).toBeUndefined();
+  expect(email().rawEml).toBeUndefined();
+});
+
+test('a continuing pause alerts once, and alerts again after recovery', async () => {
+  const send = vi.fn();
+  Object.assign(settings, { ALERT_EMAIL: { send }, ALERT_FROM: 'alert@example.com', ALERT_TO: 'admin@example.com' });
+  try {
+    fake.intercept = call => call === 'create' ? new Response(null, { status: 401 }) : undefined;
+    await deliver(mail, 'first');
+    for (let i = 0; i < 6; i++) await run(900_000);
+    expect(send).toHaveBeenCalledTimes(1);
+    fake.intercept = undefined;
+    await run(900_000);
+    failOnce('create', 401);
+    await deliver({ ...mail, messageId: 'other' }, 'second');
+    expect(send).toHaveBeenCalledTimes(2);
+  } finally {
+    delete settings.ALERT_EMAIL;
+    delete settings.ALERT_FROM;
+    delete settings.ALERT_TO;
+  }
+});
+
+test('domain matching excludes subdomains, message IDs are case-sensitive and every condition is required', async () => {
+  settings.INBOX_CONFIG = { accounts, rules: [
+    { all: [{ field: 'messageId', op: 'equals', value: 'MESSAGE' }], actions: [{ type: 'archive' }] },
+    { all: [{ field: 'fromAddress', op: 'domain', value: 'example.com' }], actions: [{ type: 'read' }] },
+    { all: [{ field: 'account', op: 'exists' }, { field: 'cc', op: 'exists' }], actions: [{ type: 'star' }] },
+  ] };
+  await deliver({ ...mail, cc: [''], fromAddress: 'x@sub.example.com' }, 'one', 'Unknown@Example.net');
+  expect(email()).toMatchObject({ account: 'unknown@example.net', read: false, starred: false });
+  expect(email().importWarnings).toContain('account');
+  expect(fake.entries[0]?.archived).toBeUndefined();
+});
+
+test.each([401, 429, 500, 403, 404])('archive %i never recreates the entry', async code => {
+  settings.INBOX_CONFIG = { accounts, rules: [archive] };
+  failOnce('archive', code, { error: 'forbidden' });
+  await deliver({ ...mail, warnings: ['Original warning'] }, 'one');
+  if ([401, 429, 500].includes(code)) {
+    await run(900_000);
+    expect(fake.entries[0]?.archived).toBe(true);
+  } else if (code === 403) {
+    expect(email().importWarnings).toContain('Original warning\nArchive failed: forbidden');
+  } else {
+    expect(email().importWarnings).toBe('Original warning');
+  }
+  expect(fake.entries).toHaveLength(1);
+  expect((await status()).counts.done).toBe(1);
+});
+
+test.each(['throw', 'abort'])('parser %s falls back to the headers and the original', async mode => {
+  const raw = 'Subject: kept\r\nMessage-ID: <kept@example.com>\r\n\r\nbody';
+  await receive('original', undefined, raw);
+  let crash: (() => void) | undefined;
+  vi.mocked(parseMail).mockImplementation(async (bytes, options) => {
+    if (options?.headersOnly) return parseReal(bytes, options);
+    crash?.();
+    throw new Error('private body');
+  });
+  if (mode === 'abort') {
+    for (let i = 0; i < 3; i++) {
+      await runInDurableObject(stub(), (_, state) => { crash = () => state.abort('parser crash'); });
+      await expect(runDurableObjectAlarm(stub())).rejects.toThrow();
+    }
+  }
+  await run();
+  expect(fake.entries[0]).toMatchObject({ title: 'kept', body: '' });
+  expect(email()).toMatchObject({ fromAddress: 'envelope@example.com', messageId: 'kept@example.com' });
+  expect(email().importWarnings).toBe('Only headers were imported.');
+  expect(fake.files.get(email().rawEml!)).toMatchObject({ filename: 'message.eml', data: raw });
+  expect(logs.join(' ')).not.toContain('private body');
+});
+
+test('keeps field values and the title within the entry limits', async () => {
+  await deliver({
+    ...mail, subject: '😀'.repeat(1300), references: Array(80).fill('日'.repeat(1024)),
+    to: ['one@example.com'], cc: ['two@example.com'], attachments: [part('kept')],
+    warnings: ['\u0001'.repeat(5000)],
+  }, 'big');
+  const { title, field_values } = fake.entries[0]!;
+  expect(new TextEncoder().encode(JSON.stringify(field_values)).length).toBeLessThanOrEqual(256 * 1024);
+  expect(title).toBe('😀'.repeat(1024));
+  expect(email().references!.length).toBeLessThan(80);
+  expect(email()).toMatchObject({ to: ['one@example.com'], cc: ['two@example.com'] });
+  expect(email().attachments).toHaveLength(1);
+  expect(email().rawEml).toBeDefined();
+});
+
+test.each([[undefined, 256], ['x'.repeat(5000), 255]])(
+  'a full set of files gives up one slot only when the original must be kept (%#)', { timeout: 20_000 },
+  async (fromName, kept) => {
+    await deliver({ ...mail, fromName, attachments: Array.from({ length: 256 }, (_, n) => part('report' + n)) }, 'full');
+    expect(email().attachments).toHaveLength(kept);
+    expect(email().rawEml !== undefined).toBe(kept === 255);
+    expect(email().importWarnings?.includes('make room') ?? false).toBe(kept === 255);
+  });
+
+test('identical files share a slot while equal bytes with different metadata stay separate', async () => {
+  const file = part('file');
+  await deliver({ ...mail, attachments: [file, file, { ...file, filename: 'new' }, { ...file, contentType: 'image/png' }] }, 'one');
+  expect(email().attachments).toEqual([id(100), id(100), id(101), id(102)]);
+});
+
+test('admin authentication, scoped retries, missing raw and redacted failures', async () => {
+  const admin = (path: string, token = 'admin', key: string | undefined = 'admin') =>
+    worker.fetch(new Request('https://admin.test' + path, {
+      method: path.startsWith('/retry') ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + token },
+    }), { ...settings, ADMIN_TOKEN: key });
+  expect((await admin('/status', 'admin', '')).status).toBe(404);
+  expect((await admin('/status', 'invalid')).status).toBe(401);
+  expect((await admin('/retry', 'invalid')).status).toBe(401);
+  expect((await admin('/other')).status).toBe(404);
+  expect((await admin('/retry?id=0')).status).toBe(400);
+  failOnce('create', 400, {
+    error: 'entry_rejected', problem: { code: 'invalid_title' },
+    message: [mail.subject, mail.body, mail.fromAddress, settings.MILOA_TOKEN].join(' '),
+  });
+  await deliver(mail, 'one');
+  await receive('two');
+  await settings.RAW.delete('two');
+  await run();
+  const response = await (await admin('/status')).text();
+  expect(JSON.parse(response)).toMatchObject({ counts: { failed: 2 } });
+  expect(logs).toHaveLength(2);
+  const reported = response + logs.join(' ');
+  expect(reported).toContain('invalid_title');
+  expect(reported).toContain('raw_missing');
+  for (const value of ['@example.com', mail.body, mail.subject, settings.MILOA_TOKEN]) expect(reported).not.toContain(value);
+  await deliver(mail, 'duplicate');
+  expect((await status()).counts.duplicate).toBe(1);
+  expect(await (await admin('/retry?id=1')).json()).toEqual({ retried: 1 });
+  await run();
+  expect((await status()).counts).toMatchObject({ failed: 1, done: 1 });
+  expect(await (await admin('/retry')).json()).toEqual({ retried: 1 });
+  expect((await status()).counts.queued).toBe(1);
+});
+
+test('retention deletes only completed and duplicate originals', async () => {
+  settings.INBOX_CONFIG = { accounts, rules: [], rawRetentionDays: 1 };
+  await deliver(mail, 'done');
+  await deliver(mail, 'duplicate');
+  failOnce('create', 413);
+  await deliver({ ...mail, messageId: 'bad' }, 'failed');
+  await receive('queued');
+  vi.mocked(parseMail).mockResolvedValue({ ...mail, messageId: 'retry' });
+  failOnce('create', 500);
+  await run(86_400_000);
+  for (const key of ['done', 'duplicate']) expect(await settings.RAW.head(key)).toBeNull();
+  for (const key of ['queued', 'failed']) expect(await settings.RAW.head(key)).not.toBeNull();
+  expect((await status()).counts).toEqual({ done: 1, duplicate: 1, failed: 1, queued: 1 });
+});
+
+for (const failure of ['none', 'R2', 'register']) {
+  test.each([true, false])('receipt failure ' + failure + ', forwarding succeeds %s', async success => {
+    const forward = vi.fn(async () => {
+      if (!success) throw new Error('private body');
+      return { messageId: 'forwarded' };
+    });
+    const message = {
+      raw: new Blob(['original']).stream(), rawSize: 8, headers: new Headers(), canBeForwarded: true,
+      from: 'sender@example.com', to: 'alias@example.com', setReject: vi.fn(), forward,
+      reply: async () => ({ messageId: 'reply' }),
+    };
+    if (failure === 'R2') vi.spyOn(settings.RAW, 'put').mockRejectedValue(new Error('private body'));
+    if (failure === 'register') {
+      vi.spyOn(Inbox.prototype, 'register').mockRejectedValue(new Error('RPC unavailable'));
+    }
+    const result = worker.email(message, { ...settings, INBOX_CONFIG: '{', FALLBACK_FORWARD_TO: 'backup@example.com' });
+    if (failure === 'none') await result;
+    else await expect(result).rejects.toThrow('ingest_failed');
+    expect(forward).toHaveBeenCalledWith('backup@example.com');
+    expect(message.setReject).not.toHaveBeenCalled();
+    expect(logs.join(' ')).not.toContain('private body');
+    const files = await settings.RAW.list({ prefix: 'raw/' });
+    if (failure === 'R2') expect(files.objects).toHaveLength(0);
+    else {
+      const key = files.objects[0]!.key;
+      expect(key).toMatch(/^raw\/2035\/01\/[a-f0-9-]+\.eml$/);
+      const saved = await settings.RAW.get(key);
+      expect(saved?.customMetadata).toEqual({ mailFrom: message.from, rcptTo: message.to, receivedAt: String(now) });
+      expect(await saved?.text()).toBe('original');
+      if (failure === 'none') expect((await status()).counts.queued).toBe(1);
+    }
+  });
+}
+
+test('notifies once on the eighth retry and continues retrying after the one-hour cap', async () => {
+  const send = vi.fn(async () => { throw new Error('private body'); });
+  Object.assign(settings, { ALERT_EMAIL: { send }, ALERT_FROM: 'alert@example.com', ALERT_TO: 'admin@example.com' });
+  try {
+    fake.intercept = () => { throw new Error('private body'); };
+    vi.mocked(parseMail).mockResolvedValue(rich);
+    await receive();
+    for (let attempt = 1; attempt <= 9; attempt++) {
+      await run(attempt === 1 ? 0 : Math.min(3_600_000, 30_000 * 2 ** (attempt - 2)));
+      expect((await status()).messages[0]).toMatchObject({
+        attempts: attempt, next_at: now + Math.min(3_600_000, 30_000 * 2 ** (attempt - 1)),
+      });
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(logs.join(' ')).not.toContain('private body');
+    fake.intercept = undefined;
+    await run(3_600_000);
+    expect((await status()).counts.done).toBe(1);
+  } finally {
+    delete settings.ALERT_EMAIL;
+    delete settings.ALERT_FROM;
+    delete settings.ALERT_TO;
+  }
+});
+
+test('retries registration with the same R2 key after two lost acknowledgements', async () => {
+  const register = Inbox.prototype.register;
+  async function drop(this: Inbox, receipt: Parameters<Inbox['register']>[0]) {
+    await register.call(this, receipt);
+    throw new Error('lost acknowledgement');
+  }
+  vi.spyOn(Inbox.prototype, 'register').mockImplementationOnce(drop).mockImplementationOnce(drop);
+  await worker.email({
+    raw: new Blob(['original']).stream(), rawSize: 8, headers: new Headers(), canBeForwarded: true,
+    from: 'sender@example.com', to: 'one@example.com', setReject: vi.fn(), forward: vi.fn(), reply: vi.fn(),
+  }, settings);
+  expect((await settings.RAW.list()).objects).toHaveLength(1);
+  expect((await status()).counts.queued).toBe(1);
+  await run();
+  expect((await status()).counts.done).toBe(1);
+});
+
+test('registration during an upload leaves the second alarm armed', async () => {
+  let registered = false;
+  fake.boundary = async (when, call) => {
+    if (when === 'before' && call === 'put' && !registered) {
+      registered = true;
+      await receive('second');
+    }
+  };
+  await deliver(rich, 'first');
+  expect((await status()).counts).toMatchObject({ queued: 1, done: 1 });
+  vi.mocked(parseMail).mockResolvedValue({ ...mail, messageId: 'second' });
+  await run();
+  expect((await status()).counts.done).toBe(2);
+  expect(await runDurableObjectAlarm(stub())).toBe(false);
+});
+
+test('retention runs without new arrivals and remains disabled by default', async () => {
+  await deliver(mail, 'one');
+  expect(await runDurableObjectAlarm(stub())).toBe(false);
+  settings.INBOX_CONFIG = { accounts, rules: [], rawRetentionDays: 1 };
+  await deliver(mail, 'two');
+  await run(86_399_999);
+  expect(await settings.RAW.head('one')).not.toBeNull();
+  await run(1);
+  expect(await settings.RAW.head('one')).toBeNull();
+  expect(await settings.RAW.head('two')).toBeNull();
+  expect(await runDurableObjectAlarm(stub())).toBe(false);
+});
+
+test('search includes a deleted entry, and a search failure cannot trigger a replacement', async () => {
+  fake.loseResponse = true;
+  await deliver(mail, 'one');
+  fake.entries[0]!.deleted = true;
+  failOnce('search', 400, { error: 'search_rejected' });
+  await run(60_000);
+  expect((await status()).gate?.kind).toBe('pause');
+  await run(900_000);
+  expect(fake.entries).toHaveLength(1);
+  expect((await status()).counts.done).toBe(1);
+});
+
+test('rejects alert storms, even when sending the first alert fails', async () => {
+  const send = vi.fn(async () => { throw new Error('transport failed'); });
+  Object.assign(settings, { ALERT_EMAIL: { send }, ALERT_FROM: 'alert@example.com', ALERT_TO: 'admin@example.com' });
+  try {
+    for (const key of ['a', 'b', 'c']) {
+      if (key === 'c') now += 3_600_000;
+      failOnce('create', 400, { error: 'bad_request' });
+      await deliver({ ...mail, messageId: key }, key);
+      expect(send).toHaveBeenCalledTimes(key === 'c' ? 2 : 1);
+    }
+    expect((await status()).counts.failed).toBe(3);
+  } finally {
+    delete settings.ALERT_EMAIL;
+    delete settings.ALERT_FROM;
+    delete settings.ALERT_TO;
+  }
+});
+
+test('reuses uploads by content if parsing changes their order on retry', async () => {
+  const a = part('one');
+  const b = part('two');
+  failOnce('create', 500);
+  await deliver({ ...mail, attachments: [a, b] }, 'one');
+  vi.mocked(parseMail).mockResolvedValue({ ...mail, attachments: [b, a] });
+  await run(60_000);
+  expect(email().attachments).toEqual([id(101), id(100)]);
+  expect(fake.files.size).toBe(2);
+});
+
+test('consecutive overloads without Retry-After back off across different messages', async () => {
+  failOnce('create', 429);
+  await deliver(mail, 'one');
+  expect((await status()).gate?.until).toBe(now + 30_000);
+  await receive('two');
+  vi.mocked(parseMail).mockResolvedValue({ ...mail, messageId: 'two' });
+  failOnce('create', 503);
+  await run(30_000);
+  expect((await status()).gate?.until).toBe(now + 60_000);
+  await run(59_999);
+  expect(fake.entries).toHaveLength(0);
+  vi.mocked(parseMail).mockResolvedValue(mail);
+  await run(1);
+  expect(email().messageId).toBe(mail.messageId);
+  expect((await status()).gate).toBeNull();
+});

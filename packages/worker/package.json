@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --format=esm --platform=neutral --outfile=dist/worker.js"
+    "build": "esbuild src/index.ts --bundle --format=esm --platform=neutral --external:cloudflare:* --outfile=dist/worker.js"
   },
   "dependencies": {
     "@inbox/schema": "workspace:*",
@@ -12,6 +12,8 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.1",
-    "esbuild": "0.28.2"
+    "@cloudflare/workers-types": "5.20261127.1",
+    "esbuild": "0.28.2",
+    "wrangler": "4.169.1"
   }
 }
