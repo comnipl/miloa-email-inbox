@@ -53,6 +53,16 @@ await test('the list, reader and deletion dialog show the subject even with a cu
   assert.equal(await outer.getByText('Custom title').count(), 0);
 });
 
+await test('changing the default list in the view settings updates an open view', async t => {
+  const host = new TestHost([message(1, { threadId: 'conversation' }), message(2, { threadId: 'conversation' })]);
+  const { outer, page } = await inbox(t, host);
+  await outer.locator('.summary').getByText('Subject 2').waitFor();
+  assert.equal(await outer.locator('.summary').count(), 1);
+  await page.evaluate(() => Reflect.get(window, 'configure')({ mode: 'messages' }));
+  await outer.locator('.summary').getByText('Subject 1').waitFor();
+  assert.equal(await outer.locator('.summary').count(), 2);
+});
+
 await test('times use the 24-hour clock without padding the hour', async t => {
   const receivedAt = new Date();
   receivedAt.setHours(0, 5, 0, 0);

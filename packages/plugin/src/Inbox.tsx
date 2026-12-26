@@ -213,10 +213,11 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
 }
 
 function Connected({ client, ids, tags }: { client: PluginClient; ids: EmailIds; tags: readonly Tag[] }) {
+  const { config } = useMiloa();
   const { mailbox, watch } = useMailbox(client, ids);
   if (watch.error) return <Status icon="alert" title="Couldn’t load emails" message="Check your permission to read entries." />;
   if (!mailbox) return <Loading />;
-  return <MailView client={client} box={mailbox} tags={tags.filter(t => t.kind === 'tag' && t.id !== ids.tagId)} />;
+  return <MailView key={preferences(config).mode} client={client} box={mailbox} tags={tags.filter(t => t.kind === 'tag' && t.id !== ids.tagId)} />;
 }
 
 export function Inbox({ client }: { client: PluginClient }) {

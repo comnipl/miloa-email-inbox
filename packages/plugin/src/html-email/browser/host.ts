@@ -21,6 +21,8 @@ const app = (init: object) => `<!doctype html><script>
     if (window.request) {
       window.notify = () => channel.port1.postMessage({v:data.protocol_version.major,kind:'event',
         name:'watch_changed',payload:{watch_id:'mail',entry_ids:null}});
+      window.configure = config => channel.port1.postMessage({v:data.protocol_version.major,kind:'event',
+        name:'config_changed',payload:{config}});
       channel.port1.onmessage = async ({data: {v,id,method,params}}) => {
         const response = {v,id,kind:'response'};
         try {

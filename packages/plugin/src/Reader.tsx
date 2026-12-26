@@ -44,7 +44,7 @@ function Card({ client, mail, actions, external, initial, shortcut }: Pick<Reade
     {avatar}<b className="clip">{name}</b><span className="clip grow">{email.snippet}</span>
     <small>{dateLabel(email.receivedAt)}</small>
   </button>;
-  return <article className="card">
+  return <article className={'card' + (plain ? '' : ' paper')}>
     <header>
       <div className="identity grow">
         {avatar}<span>

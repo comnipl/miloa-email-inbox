@@ -94,7 +94,6 @@ main { display: grid; grid-template-columns: 400px minmax(0,1fr); height: 100dvh
 .segmented { padding: 2px; border-radius: 8px; gap: 2px; background: var(--control); }
 .segmented button { height: 24px; width: 30px; border-radius: 5px; }
 .segmented [aria-pressed=true] { color: var(--ink); background: var(--pressed); box-shadow: 0 1px 3px #0001; }
-.segmented [aria-pressed=true] .icon { color: inherit; }
 .accounts { padding: 0 12px; height: 36px; flex: none; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .accounts button { height: 36px; padding: 2px 8px 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); white-space: nowrap; flex: none; }
 .accounts [aria-pressed=true] { color: var(--ink); border-color: currentColor; font-weight: 500; }
@@ -105,7 +104,7 @@ main { display: grid; grid-template-columns: 400px minmax(0,1fr); height: 100dvh
 .row:has(.labels) { height: 112px; }
 .row:hover { background: var(--hover); }
 .selecting .row[data-cursor=true] { outline: 1px solid var(--border); }
-.row.active { background: var(--selected); }
+.row.active { background: var(--selected); --muted: var(--text); }
 .summary { flex-direction: column; align-items: stretch; justify-content: flex-start; width: 100%; gap: 2px; text-align: left;
   padding: 10px 12px 10px 24px; transition: padding-left 180ms cubic-bezier(.2,0,0,1); user-select: none; }
 .summary:hover, .check:hover { background: transparent; }
@@ -207,7 +206,8 @@ input[type=checkbox] { margin: 0; accent-color: var(--ink); }
 .addresses { margin: 12px 0 0 44px; }
 .plain { margin: 16px 0 0 44px; white-space: pre-wrap; color: var(--text); }
 .link { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
-.card:has(.html-body) { background: white; padding: 20px; }
+.card:has(.html-body) { background: white; }
+.card.paper { padding: 20px; }
 .html-body { margin: 36px 28px 40px; }
 .card .status { padding: 44px 0 24px; }
 .banner { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; padding: 10px 12px; border-radius: 8px;
@@ -252,7 +252,7 @@ dialog button { height: 36px; padding: 0 12px; font-weight: 500; border-radius: 
   .card header > small { margin: 0 6px; font-size: 11px; }
   .card header .tool { width: 26px; }
   .card { padding: 11px; }
-  .card:has(.html-body) { padding: 14px; }
+  .card.paper { padding: 14px; }
   .identity .line b { max-width: 100%; }
 }
 @media (width < 360px) {
