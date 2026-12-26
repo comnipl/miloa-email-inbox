@@ -35,23 +35,22 @@ function patch(ids: EmailIds, change: Change): UpdateEntry | null {
   }
 }
 
-export async function targets(source: Source, target: Target) {
+export async function prepare(source: Source, target: Target, change: Change) {
+  const update = patch(source.ids, change);
   const ids = new Set<string>();
   if ('id' in target) ids.add(target.id);
   else {
     const newestCreatedFirst = { by: 'created_at', order: 'desc' } as const;
     for await (const entry of entries(source, { ...threadCriteria(source, target), sort: newestCreatedFirst })) ids.add(entry.id);
   }
-  return ids;
+  return { ids, update };
 }
 
 export async function write(
-  source: Source & Writer, ids: Set<string>, change: Change, preview: (edit: Edit) => void,
+  source: Writer, { ids, update }: Awaited<ReturnType<typeof prepare>>, preview: () => void,
 ) {
-  const update = patch(source.ids, change);
   const failures: { id: string; error: unknown }[] = [];
   const queue = ids.values();
-  preview({ ids, change });
   async function worker() {
     for (const id of queue) {
       try {
@@ -60,7 +59,7 @@ export async function write(
       } catch (error) {
         failures.push({ id, error });
         ids.delete(id);
-        preview({ ids, change });
+        preview();
       }
     }
   }
@@ -101,25 +100,37 @@ function visible(mail: Header, query: Query) {
   }
 }
 
-function editRow(row: Row, query: Query, { ids, change }: Edit): Row[] {
+function editRow(row: Row, { ids, change }: Edit): Row {
   const members = row.members.filter(member => change.kind !== 'delete' || !ids.has(member.id))
     .map(member => ids.has(member.id) ? changed(member, change) : member);
-  let latest = ids.has(row.latest.id) ? changed(row.latest, change) : row.latest;
-  if (ids.has(latest.id) && (change.kind === 'delete' || !visible(latest, query))) {
+  const latest = ids.has(row.latest.id) ? changed(row.latest, change) : row.latest;
+  return { ...row, latest, members };
+}
+
+function visibleRow(row: Row, query: Query): Row[] {
+  const { latest, members } = row;
+  if (!visible(latest, query) || !members.some(member => member.id === latest.id)) {
     if (query.text?.trim()) return [];
     const remaining = members.filter(member => visible(member, query));
     const next = remaining.sort((a, b) => b.email.receivedAt.localeCompare(a.email.receivedAt))[0];
     if (!next) return [];
-    latest = next;
+    return [{ ...row, latest: next }];
   }
-  return [{ ...row, latest, members }];
+  return [row];
 }
 
-export function editList(list: List, query: Query, edit: Edit): List {
+export function visibleList(list: List, query: Query): List {
+  return {
+    ...list,
+    batches: list.batches.map(batch => ({ ...batch, rows: batch.rows.flatMap(row => visibleRow(row, query)) })),
+  };
+}
+
+export function editList(list: List, edit: Edit): List {
   return {
     ...list,
     batches: list.batches.map(batch => ({
-      rows: batch.rows.flatMap(row => editRow(row, query, edit)),
+      rows: batch.rows.map(row => editRow(row, edit)),
       problems: batch.problems.filter(item => edit.change.kind !== 'delete' || !edit.ids.has(item.id)),
     })),
   };

@@ -1,5 +1,5 @@
 import type { CountEntries } from '@comnipl/miloa-plugin-contract';
-import { editList, editThread, targets, write, type Change, type Edit, type Target, type Writer } from './changes';
+import { editList, editThread, prepare, visibleList, write, type Change, type Edit, type Target, type Writer } from './changes';
 import { loadList, reloadList, type List } from './list';
 import { criteria, readThread, type Query, type Source, type Thread } from './search';
 
@@ -14,6 +14,8 @@ interface Snapshot<T> {
   writing: boolean;
 }
 
+type ReadMode = 'refresh' | 'first' | 'more' | 'extend';
+
 class Live<T> {
   private state: Snapshot<T> = { data: null, loading: true, error: null, writing: false };
   private listeners = new Set<() => void>();
@@ -24,8 +26,9 @@ class Live<T> {
 
   constructor(
     private mailbox: Mailbox,
-    private load: (signal: AbortSignal, current: T | null, more: boolean) => Promise<T>,
+    private load: (signal: AbortSignal, current: T | null, mode: ReadMode) => Promise<T>,
     private project: (data: T, edit: Edit) => T = data => data,
+    private visible: (data: T) => T = data => data,
   ) {}
 
   snapshot = () => this.state;
@@ -52,15 +55,21 @@ class Live<T> {
     for (const listener of this.listeners) listener();
   }
 
-  preview(edit?: Edit) {
-    const data = edit && this.base !== null ? this.project(this.base, edit) : this.base;
-    this.publish({ data, writing: true });
+  preview() {
+    let data = this.base;
+    if (data !== null) {
+      for (const edit of this.mailbox.pending) {
+        if (edit.ids.size) data = this.project(data, edit);
+      }
+      data = this.visible(data);
+    }
+    this.publish({ data, writing: this.mailbox.writing });
   }
 
-  commit() {
-    this.base = this.state.data;
+  commit(edit: Edit) {
+    if (this.base !== null && edit.ids.size) this.base = this.project(this.base, edit);
     this.reading?.abort();
-    this.publish({ writing: this.mailbox.writing });
+    this.preview();
     if (!this.mailbox.writing || this.reading) void this.refresh();
   }
 
@@ -78,7 +87,7 @@ class Live<T> {
     if (this.base && !this.reading) return this.read('more');
   };
 
-  private async read(mode: 'refresh' | 'first' | 'more' = 'refresh'): Promise<void> {
+  private async read(mode: ReadMode = 'refresh'): Promise<void> {
     if (this.reading) {
       if (mode === 'first') {
         this.queued = 'first';
@@ -93,17 +102,23 @@ class Live<T> {
     const { signal } = this.reading;
     this.publish({ loading: true, error: null, writing: this.mailbox.writing });
     try {
-      const data = await this.load(signal, mode === 'first' ? null : this.base, mode === 'more');
+      const data = await this.load(signal, this.base, mode);
       if (!signal.aborted) {
         this.base = data;
-        if (this.mailbox.writing) this.preview(this.mailbox.edit);
-        else this.publish({ data });
+        this.preview();
       }
     } catch (error) {
       if (!signal.aborted) this.publish({ error });
     }
     this.reading = undefined;
-    if (this.queued && this.listeners.size && signal.aborted) return this.read(this.queued);
+    return this.finishRead(mode, signal);
+  }
+
+  private finishRead(mode: ReadMode, signal: AbortSignal) {
+    if (this.queued && this.listeners.size && signal.aborted) {
+      if (this.queued === 'first') return this.read('first');
+      return this.read(mode === 'more' ? 'extend' : mode);
+    }
     this.publish({ loading: false });
     if (this.queued && this.listeners.size) this.notify();
   }
@@ -112,13 +127,11 @@ class Live<T> {
 export class Mailbox {
   readonly observers = new Set<Pick<Live<unknown>, 'preview' | 'commit' | 'notify'>>();
   private queue = Promise.resolve();
-  private pending = 0;
+  readonly pending = new Set<Edit>();
 
   get writing() {
-    return this.pending > 0;
+    return this.pending.size > 0;
   }
-
-  edit?: Edit;
 
   constructor(private host: Host) {}
 
@@ -133,10 +146,12 @@ export class Mailbox {
   }
 
   list(query: Query) {
-    return new Live<List>(this, (signal, current, more) => {
+    return new Live<List>(this, (signal, current, mode) => {
       const source = this.source(signal);
-      return more && current ? loadList(source, query, current) : reloadList(source, query, current?.loads ?? 1);
-    }, (list, edit) => editList(list, query, edit));
+      if (mode === 'more' && current) return loadList(source, query, current);
+      const depth = mode === 'first' ? 1 : current?.loads ?? 1;
+      return reloadList(source, query, mode === 'extend' ? depth + 1 : depth);
+    }, editList, list => visibleList(list, query));
   }
 
   thread(thread: Thread) {
@@ -151,22 +166,27 @@ export class Mailbox {
     if (!this.writing) for (const view of this.observers) view.notify();
   };
 
+  private preview = () => {
+    for (const view of this.observers) view.preview();
+  };
+
   change = (target: Target, change: Change) => {
-    const selection = targets(this.host, target).then(ids => ({ ids }), error => ({ error }));
-    this.pending++;
-    if (this.pending === 1) for (const view of this.observers) view.preview();
+    const edit: Edit = { ids: new Set(), change };
+    this.pending.add(edit);
+    this.preview();
+    const selection = prepare(this.host, target, change).then(result => {
+      edit.ids = result.ids;
+      this.preview();
+      return result;
+    }, error => ({ error }));
     const task = this.queue.then(async () => {
       try {
         const result = await selection;
         if ('error' in result) throw result.error;
-        return await write(this.host, result.ids, change, edit => {
-          this.edit = edit;
-          for (const view of this.observers) view.preview(edit);
-        });
+        return await write(this.host, result, this.preview);
       } finally {
-        this.pending--;
-        this.edit = undefined;
-        for (const view of this.observers) view.commit();
+        this.pending.delete(edit);
+        for (const view of this.observers) view.commit(edit);
       }
     });
     this.queue = task.then(() => {}, () => {});

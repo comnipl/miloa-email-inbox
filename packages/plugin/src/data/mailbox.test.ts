@@ -267,3 +267,84 @@ it('selects queued targets at request time and continues after a rejected comman
   expect(host.data[1]?.field_values[ids.fields.starred]?.value).toBe(false);
   expect(box.writing).toBe(false);
 });
+
+it('previews queued actions before the first write settles and rolls back only the failed action', async () => {
+  const host = new TestHost([message(1), message(2)]);
+  const box = new Mailbox(host);
+  const view = box.list({});
+  const stop = view.subscribe(vi.fn());
+  const rows = () => view.snapshot().data?.batches.flatMap(b => b.rows.map(r => r.latest));
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  const block = gate();
+  const later = gate();
+  host.beforeWrite = id => id === '2' ? block.wait : later.wait;
+  host.fail.add('1');
+  const star = box.change({ id: '2' }, { kind: 'starred', value: true });
+  const archive = box.change({ id: '1' }, { kind: 'archived', value: true });
+  await vi.waitFor(() => expect(rows()?.map(m => m.id)).toEqual(['2']));
+  expect(host.writes).toEqual(['2']);
+  expect(rows()?.[0]?.email.starred).toBe(true);
+  block.release();
+  await star;
+  expect(rows()).toHaveLength(1);
+  host.search = async () => { throw new Error('offline'); };
+  later.release();
+  expect((await archive).failures.map(f => f.id)).toEqual(['1']);
+  expect(rows()?.map(m => [m.id, m.email.starred])).toEqual([['2', true], ['1', false]]);
+  stop();
+});
+
+it.each(['more', 'first'] as const)('replays %s when a commit invalidates its response', async mode => {
+  const host = new TestHost(Array.from({ length: 160 }, (_, i) => message(i)), 25);
+  const box = new Mailbox(host);
+  const view = box.list({});
+  const stop = view.subscribe(vi.fn());
+  await vi.waitFor(() => expect(view.snapshot().loading).toBe(false));
+  if (mode === 'first') {
+    for (let i = 0; i < 5; i++) await view.more();
+    expect(view.snapshot().data?.hasEarlier).toBe(true);
+  }
+  const block = gate();
+  const search = host.search.bind(host);
+  host.search = async params => {
+    const result = await search(params);
+    await block.wait;
+    return result;
+  };
+  const update = box.change({ id: '159' }, { kind: 'read', value: true });
+  const navigation = view[mode]();
+  await update;
+  block.release();
+  await navigation;
+  const list = view.snapshot().data!;
+  expect(list.hasEarlier).toBe(false);
+  expect(list.loads).toBe(mode === 'more' ? 2 : 1);
+  expect(list.batches.flatMap(b => b.rows)).toHaveLength(mode === 'more' ? 50 : 25);
+  expect(list.batches[0]?.rows[0]?.latest).toMatchObject({ id: '159', email: { read: true } });
+  stop();
+});
+
+it('applies opposite queued edits to one message in order, even when the last one fails', async () => {
+  const host = new TestHost([message(1)]);
+  const box = new Mailbox(host);
+  const view = box.list({});
+  const stop = view.subscribe(vi.fn());
+  const rows = () => view.snapshot().data?.batches[0]?.rows;
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  const first = gate();
+  const second = gate();
+  host.beforeWrite = () => host.writes.length === 1 ? first.wait : second.wait;
+  const archive = box.change({ id: '1' }, { kind: 'archived', value: true });
+  await vi.waitFor(() => expect(rows()).toHaveLength(0));
+  const restore = box.change({ id: '1' }, { kind: 'archived', value: false });
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  first.release();
+  await archive;
+  expect(rows()).toHaveLength(1);
+  host.fail.add('1');
+  host.search = async () => { throw new Error('offline'); };
+  second.release();
+  expect((await restore).failures).toHaveLength(1);
+  expect(rows()).toHaveLength(0);
+  stop();
+});
