@@ -12,6 +12,7 @@ export type Mail = {
   starts: number;
   attempts: number;
   archive: number;
+  finished_at: number | null;
 } & (
   | (Identity & { create_at: number | null; entry_id: string | null })
   | { account: null; thread_id: null; message_id: null; create_at: null; entry_id: null }
@@ -34,6 +35,7 @@ export class Ledger {
         dedup_key TEXT UNIQUE, duplicate_of INTEGER, create_at INTEGER, archive INTEGER NOT NULL DEFAULT 0,
         entry_id TEXT, finished_at INTEGER, raw_deleted_at INTEGER
       );
+      CREATE INDEX IF NOT EXISTS by_entry ON mail(entry_id);
       CREATE INDEX IF NOT EXISTS due ON mail(state, next_at);
       CREATE INDEX IF NOT EXISTS expiry ON mail(finished_at)
         WHERE state IN ('done', 'duplicate') AND raw_deleted_at IS NULL;
@@ -137,8 +139,17 @@ export class Ledger {
   }
 
   done(id: number, error: string | null = null) {
-    this.sql.exec("UPDATE mail SET state = 'done', error = ?, finished_at = ? WHERE id = ?", error, Date.now(), id);
+    this.sql.exec("UPDATE mail SET state = 'done', error = ?, finished_at = COALESCE(finished_at, ?) WHERE id = ?",
+      error, Date.now(), id);
     this.gate = undefined;
+  }
+
+  yieldToWaiting(id: number) {
+    const now = Date.now();
+    const another = this.sql.exec("SELECT id FROM mail WHERE state = 'queued' AND id != ? AND next_at <= ? LIMIT 1",
+      id, now).next().value;
+    if (another) this.defer(id, now + 1);
+    return !!another;
   }
 
   defer(id: number, next: number) {
@@ -148,6 +159,15 @@ export class Ledger {
   fail(id: number, error: string, next: number | null) {
     this.sql.exec('UPDATE mail SET state = ?, attempts = attempts + 1, next_at = ?, error = ? WHERE id = ?',
       next === null ? 'failed' : 'queued', next ?? Date.now(), error, id);
+  }
+
+  reimport(entryId: string, deleting: ReadonlySet<number>) {
+    const row = this.sql.exec<{ id: number }>(`SELECT id FROM mail WHERE state = 'done'
+      AND entry_id = ? AND raw_deleted_at IS NULL`, entryId).next().value;
+    if (!row || deleting.has(row.id)) return 0;
+    this.sql.exec(`UPDATE mail SET state = 'queued', starts = 0, attempts = 0, error = NULL, next_at = ?
+      WHERE id = ?`, Date.now(), row.id);
+    return 1;
   }
 
   retry(id?: number) {
@@ -163,7 +183,8 @@ export class Ledger {
       counts[row.state] = row.n;
     }
     const messages = this.sql.exec(`SELECT id, state, attempts, next_at, error, received_at, raw_key,
-      CASE WHEN entry_id IS NOT NULL THEN 'archive' WHEN create_at IS NOT NULL THEN 'search'
+      CASE WHEN finished_at IS NOT NULL THEN 'reimport' WHEN entry_id IS NOT NULL THEN 'archive'
+        WHEN create_at IS NOT NULL THEN 'search'
         WHEN thread_id IS NOT NULL THEN 'upload' ELSE 'parse' END AS stage
       FROM mail WHERE state = 'failed' OR (state = 'queued' AND (attempts > 0 OR starts > 0 OR create_at IS NOT NULL))
       ORDER BY id DESC LIMIT 100`).toArray();

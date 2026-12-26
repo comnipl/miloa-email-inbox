@@ -4,7 +4,7 @@ import type { Env } from './index';
 import type { Identity } from './ledger';
 import type { MailPart } from './parseMail';
 
-type Stage = 'config' | 'schema' | 'raw' | 'link' | 'put' | 'create' | 'search' | 'archive' | 'cleanup' | 'internal';
+type Stage = 'config' | 'schema' | 'raw' | 'link' | 'put' | 'create' | 'search' | 'archive' | 'reimport' | 'cleanup' | 'internal';
 type Kind = 'pause' | 'retry' | 'wait' | 'reject';
 type Problem = {
   error?: string;
@@ -45,6 +45,7 @@ function classify(stage: Stage, response: Response, data: Problem) {
     return new Failure(stage, 'wait', safeCode, status,
       until === undefined ? undefined : Math.min(Math.max(until, Date.now() + 1000), Date.now() + 86_400_000));
   }
+  if (stage === 'reimport' && status === 409) return new Failure(stage, 'retry', safeCode, status);
   if (status >= 500 || status === 408 || (stage === 'put' && status === 404)) {
     return new Failure(stage, 'retry', safeCode, status);
   }
@@ -98,7 +99,7 @@ export class Miloa {
     }
   }
 
-  async upload(part: MailPart) {
+  async upload(part: MailPart, remember: (file: string) => void, forget: (file: string) => void) {
     const link = await request<{ url: string; token: string; file_id: string; max_size: number }>(
       'link', this.base + '/files/upload-links', {
         method: 'POST', headers: this.headers,
@@ -106,6 +107,8 @@ export class Miloa {
       },
     );
     if (part.bytes.byteLength > link.max_size) return;
+    // A lost PUT response can leave a ready file. Entry validation rejects a missing or unfinished ID.
+    remember(link.file_id);
     try {
       const uploaded = await request<{ status: string }>('put', link.url, {
         method: 'PUT', headers: { 'x-miloa-transfer-token': link.token }, body: part.bytes,
@@ -113,6 +116,7 @@ export class Miloa {
       if (uploaded.status !== 'ready') throw new Failure('put', 'retry', 'upload_pending');
       return link.file_id;
     } catch (error) {
+      if (error instanceof Failure && error.status !== undefined) forget(link.file_id);
       if (error instanceof Failure && (error.status === 400 || error.status === 413)) return;
       throw error;
     }
@@ -143,6 +147,25 @@ export class Miloa {
   create(entry: { title: string; body: string; tag_ids: string[]; field_values: FieldValues }) {
     return request<{ id: string }>('create', this.base + '/entries', {
       method: 'POST', headers: this.headers, body: JSON.stringify(entry),
+    });
+  }
+
+  read(id: string) {
+    return request<{ revision: string; tag_ids: string[]; field_values: FieldValues }>(
+      'reimport', this.base + '/entries/' + id, { headers: this.headers },
+    );
+  }
+
+  async replaceContent(id: string, revision: string, entry: { body: string; field_values: FieldValues }) {
+    const url = this.base + '/entries/' + id;
+    await request('reimport', url + '/body', {
+      method: 'PUT', headers: this.headers, body: JSON.stringify({ body: entry.body, expected_revision: revision }),
+    });
+    const fields = this.ids.fields;
+    const keys = [fields.snippet, fields.htmlBody, fields.attachments, fields.inlineAssets, fields.rawEml, fields.importWarnings];
+    const field_values = Object.fromEntries(keys.map(key => [key, entry.field_values[key] ?? null]));
+    await request('reimport', url, {
+      method: 'PATCH', headers: this.headers, body: JSON.stringify({ field_values }),
     });
   }
 

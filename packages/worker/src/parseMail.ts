@@ -1,5 +1,6 @@
 import { cleanMailText, normalizeMessageId, type Email } from '@inbox/schema';
 import PostalMime, { type Address, type Attachment, type Email as MimeMessage } from 'postal-mime';
+import { limitParts } from './largeMail';
 import { mailText } from './mailText';
 
 export interface MailPart {
@@ -65,7 +66,7 @@ function ids(value = ''): string[] {
 }
 
 function asPart(attachment: Attachment): MailPart {
-  const { content, mimeType, filename } = attachment;
+  const { mimeType, filename } = attachment;
   const name = cleanMailText(filename?.trim() || (mimeType === 'message/rfc822' ? 'message.eml' : 'attachment'));
   const chars = Array.from(name);
   if (chars.length > FILE_NAME_CHARS) {
@@ -77,7 +78,11 @@ function asPart(attachment: Attachment): MailPart {
     filename: chars.join(''),
     contentType: mimeType.length <= 255 && /^[\w!#$&^.+-]+\/[\w!#$&^.+-]+$/.test(mimeType)
       ? mimeType : 'application/octet-stream',
-    bytes: typeof content === 'string' ? encoder.encode(content) : new Uint8Array(content),
+    get bytes() {
+      const { content } = attachment;
+      if (typeof content === 'string') return encoder.encode(content);
+      return content instanceof Uint8Array ? content : new Uint8Array(content);
+    },
   };
 }
 
@@ -88,7 +93,7 @@ function files(mail: MimeMessage, cids: Set<string>, includeRawEml: boolean) {
     const part = asPart(attachment);
     const contentId = mailId(attachment.contentId);
     if (part.contentType.startsWith('image/') && contentId && cids.has(contentId)) {
-      inlineAssets.push({ ...part, contentId });
+      inlineAssets.push(Object.assign(part, { contentId }));
     } else {
       attachments.push(part);
     }
@@ -126,19 +131,27 @@ async function headersOnly(raw: ArrayBuffer): Promise<MimeMessage> {
 
 async function readMime(raw: ArrayBuffer, skipContent: boolean) {
   if (skipContent) return { mail: await headersOnly(raw), warning: 'Only headers were imported.' };
-  if (raw.byteLength > MAX_MIME_MIB * 1024 * 1024) {
-    return { mail: await headersOnly(raw), warning: `Message exceeds ${MAX_MIME_MIB} MiB. Only headers were imported.` };
-  }
   const parser = new PostalMime({ forceRfc822Attachments: true });
+  const truncated = raw.byteLength > MAX_MIME_MIB * 1024 * 1024 ? limitParts(parser) : undefined;
   const mail = await parser.parse(raw).catch(() => undefined);
-  if (mail?.headers.length && !parser.invalidMultipart) return { mail };
+  if (mail?.headers.length && !parser.invalidMultipart) {
+    if (truncated?.size) return {
+      mail, omitHtml: truncated.has('text/html'),
+      warning: `Only part of the message body was read (${[...truncated].join(', ')}). See the original.`,
+    };
+    return { mail };
+  }
   return { mail: await headersOnly(raw), warning: 'Could not parse MIME content. Only headers were imported.' };
 }
 
 export async function parseMail(raw: ArrayBuffer, { includeRawEml = false, headersOnly = false } = {}): Promise<ParsedMail> {
-  const { mail, warning } = await readMime(raw, headersOnly);
+  const { mail, warning, omitHtml } = await readMime(raw, headersOnly);
   const warnings = warning ? [warning] : [];
   const { body, snippet, cids } = mailText(mail.text, mail.html);
+  if (omitHtml) {
+    mail.html = undefined;
+    cids.clear();
+  }
   const { attachments, inlineAssets, needsRawEml, omitted } = files(mail, cids, includeRawEml || Boolean(warning));
   if (omitted) warnings.push(`File limit of ${FILE_LIMIT} reached. Omitted ${omitted}.`);
 

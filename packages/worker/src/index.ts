@@ -31,9 +31,11 @@ export default {
       const rawKey = `raw/${month}/${crypto.randomUUID()}.eml`;
       const rcptTo = message.to;
       const mailFrom = message.from;
-      await env.RAW.put(rawKey, await new Response(message.raw).arrayBuffer(), {
-        customMetadata: { rcptTo, mailFrom, receivedAt: String(receivedAt) },
-      });
+      const { readable, writable } = new FixedLengthStream(message.rawSize);
+      await Promise.all([
+        message.raw.pipeTo(writable),
+        env.RAW.put(rawKey, readable, { customMetadata: { rcptTo, mailFrom, receivedAt: String(receivedAt) } }),
+      ]);
       stage = 'register';
       for (let attempt = 1; ; attempt++) {
         try {
@@ -61,13 +63,19 @@ export default {
     const url = new URL(request.url);
     const status = request.method === 'GET' && url.pathname === '/status';
     const retry = request.method === 'POST' && url.pathname === '/retry';
-    if (!env.ADMIN_TOKEN || !(status || retry)) return new Response(null, { status: 404 });
+    const reimport = request.method === 'POST' && url.pathname === '/reimport';
+    if (!env.ADMIN_TOKEN || !(status || retry || reimport)) return new Response(null, { status: 404 });
     const actual = await digest(request.headers.get('Authorization') ?? '');
     if (!crypto.subtle.timingSafeEqual(actual, await digest('Bearer ' + env.ADMIN_TOKEN))) {
       return new Response(null, { status: 401 });
     }
     const inbox = env.INBOX.getByName('inbox');
     if (status) return Response.json(await inbox.status());
+    if (reimport) {
+      const entry = url.searchParams.get('entry_id');
+      if (!entry || !/^[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(entry)) return new Response(null, { status: 400 });
+      return Response.json({ queued: await inbox.reimport(entry) });
+    }
     const id = url.searchParams.get('id');
     if (id !== null && (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
       return new Response(null, { status: 400 });

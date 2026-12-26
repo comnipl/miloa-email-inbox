@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  postal-mime@4.3.0: 1955a65625189d1ddde027244bebe7f31196a815eb61e46c288e9f873eea7bcc
+  postal-mime@4.3.0: 753e17f1e7a25fb4feecb9416c13fee414e97aecbd130a3810d2eaafca8f4c39
 
 importers:
 
@@ -89,7 +89,7 @@ importers:
         version: 12.0.0
       postal-mime:
         specifier: 4.3.0
-        version: 4.3.0(patch_hash=1955a65625189d1ddde027244bebe7f31196a815eb61e46c288e9f873eea7bcc)
+        version: 4.3.0(patch_hash=753e17f1e7a25fb4feecb9416c13fee414e97aecbd130a3810d2eaafca8f4c39)
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: 1.10.1
@@ -2771,7 +2771,7 @@ snapshots:
     dependencies:
       playwright-core: 1.64.1
 
-  postal-mime@4.3.0(patch_hash=1955a65625189d1ddde027244bebe7f31196a815eb61e46c288e9f873eea7bcc): {}
+  postal-mime@4.3.0(patch_hash=753e17f1e7a25fb4feecb9416c13fee414e97aecbd130a3810d2eaafca8f4c39): {}
 
   postcss@8.5.35:
     dependencies:

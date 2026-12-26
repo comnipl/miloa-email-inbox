@@ -81,7 +81,9 @@ test('recovers a lost create response, even behind an empty search page', async 
   expect((await status()).counts.done).toBe(1);
 });
 
-test('aborting the object on either side of every external operation preserves one complete entry', { timeout: 20_000 }, async () => {
+test.each(['create', 'reimport'])('a crash before or after each external call preserves one complete entry (%s)', {
+  timeout: 20_000,
+}, async mode => {
   settings.INBOX_CONFIG = { accounts, rules: [archive], rawEml: 'always' };
   vi.mocked(parseMail).mockImplementation(async (_, options) => ({ ...rich, needsRawEml: options?.includeRawEml === true }));
   const get = settings.RAW.get.bind(settings.RAW);
@@ -91,8 +93,14 @@ test('aborting the object on either side of every external operation preserves o
     name = crypto.randomUUID();
     fake = new Fake();
     vi.stubGlobal('fetch', fake.fetch);
-    fake.loseResponse = true;
+    fake.loseResponse = mode === 'create';
+    if (mode === 'reimport') vi.mocked(parseMail).mockResolvedValueOnce({ ...mail, body: '', needsRawEml: true });
     await receive();
+    if (mode === 'reimport') {
+      await run();
+      expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
+      fake.calls.length = 0;
+    }
     let aborted = false;
     let restarted = false;
     const first = await runInDurableObject(stub(), (instance, state) => {
@@ -119,7 +127,8 @@ test('aborting the object on either side of every external operation preserves o
     expect(restarted).toBe(n !== undefined);
     expect((await status()).counts.done).toBe(1);
     expect(fake.entries).toHaveLength(1);
-    expect(fake.entries[0]?.archived).toBe(true);
+    expect(fake.entries[0]).toMatchObject({ archived: true, body: mail.body });
+    expect([...fake.files.values()].filter(file => file.data !== undefined)).toHaveLength(4);
     const result = email();
     expect(result.inlineAssets?.[0]?.contentId).toBe('cid');
     expect([result.htmlBody, result.attachments?.[0], result.inlineAssets?.[0]?.file, result.rawEml]
@@ -128,7 +137,9 @@ test('aborting the object on either side of every external operation preserves o
   }
 
   const trace = await scenario();
-  expect(new Set(trace)).toEqual(new Set(['schema', 'get', 'link', 'put', 'create', 'search', 'archive']));
+  expect(new Set(trace)).toEqual(new Set(mode === 'create'
+    ? ['schema', 'get', 'link', 'put', 'create', 'search', 'archive']
+    : ['schema', 'read', 'get', 'link', 'put', 'body', 'fields']));
   for (const [index, call] of trace.entries()) {
     for (const side of ['before', 'after'] as const) {
       try {
@@ -708,4 +719,136 @@ test('consecutive overloads without Retry-After back off across different messag
   await run(1);
   expect(email().messageId).toBe(mail.messageId);
   expect((await status()).gate).toBeNull();
+});
+
+function largeMessage() {
+  return [
+    'Subject: Big', 'Content-Type: multipart/mixed; boundary=outer', '',
+    '--outer', 'Content-Type: multipart/related; boundary="inner"', '',
+    '--inner', 'Content-Type: text/html; charset=utf-8', '', '<p>Hello</p><img src="cid:photo">',
+    '--inner', 'Content-Type: image/png', 'Content-ID: <photo>', 'Content-Transfer-Encoding: base64', '', 'AP+A',
+    '--inner--', '--outer', 'Content-Type: application/octet-stream; name=big.bin',
+    'Content-Transfer-Encoding: base64', '', 'YWJj'.repeat(2 * 1024 * 1024) + 'AP8=',
+    '--outer', 'Content-Type: text/plain', 'Content-Disposition: attachment; filename=note.txt',
+    'Content-Transfer-Encoding: quoted-printable', '', 'abc=00=FF=  ', '=41', 'next',
+    '--outer', 'Content-Type: message/rfc822', '', 'Subject: nested', '', 'body', '--outer--', '',
+  ].join('\r\n');
+}
+
+test('imports a large message and sends each decoded file intact', async () => {
+  fake.maxSize = 25 * 1024 * 1024;
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  await receive('large', undefined, largeMessage());
+  await run();
+  const result = email();
+  expect(fake.entries[0]?.body).toBe('Hello');
+  expect(result.snippet).toBe('Hello');
+  expect(result.importWarnings).toBeUndefined();
+  expect(result.rawEml).toBeUndefined();
+  expect(fake.files.get(result.htmlBody!)?.data).toBe('<p>Hello</p><img src="cid:photo">');
+  expect(result.inlineAssets?.[0]?.contentId).toBe('photo');
+  expect(fake.files.get(result.inlineAssets![0]!.file)?.bytes).toEqual(new Uint8Array([0, 255, 128]));
+  const files = result.attachments!.map(file => fake.files.get(file)!);
+  expect(files.map(file => file.filename)).toEqual(['big.bin', 'note.txt', 'message.eml']);
+  const expected = new TextEncoder().encode('abc'.repeat(2 * 1024 * 1024) + '\0\0');
+  expected[expected.length - 1] = 255;
+  expect(await crypto.subtle.digest('SHA-256', files[0]!.bytes!)).toEqual(await crypto.subtle.digest('SHA-256', expected));
+  expect(files[1]?.bytes).toEqual(new Uint8Array([97, 98, 99, 0, 255, 65, 13, 10, 110, 101, 120, 116]));
+  expect(files[2]?.data).toBe('Subject: nested\r\n\r\nbody');
+});
+
+test('a large file over max_size leaves the body and other attachments readable', async () => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  await receive('large', undefined, largeMessage());
+  await run();
+  expect(fake.entries[0]?.body).toBe('Hello');
+  expect(email().attachments?.map(file => fake.files.get(file)?.filename)).toEqual(['note.txt', 'message.eml']);
+  expect(email().importWarnings).toContain('Files were omitted');
+  expect(email().importWarnings).toContain('The original was omitted');
+});
+
+const reimport = (query: string, token = 'admin') => worker.fetch(new Request('https://admin.test/reimport' + query, {
+  method: 'POST', headers: { Authorization: 'Bearer ' + token },
+}), { ...settings, ADMIN_TOKEN: 'admin' });
+
+test('updates a headers-only import by entry ID, preserving edits and the original through a revision conflict', async () => {
+  fake.maxSize = 25 * 1024 * 1024;
+  vi.mocked(parseMail).mockImplementationOnce(raw => parseReal(raw, { headersOnly: true })).mockImplementation(parseReal);
+  await receive('large', undefined, largeMessage());
+  await run();
+  const previous = email();
+  const entry = fake.entries[0]!;
+  expect(entry.body).toBe('');
+  expect(previous.importWarnings).toContain('Only headers');
+  entry.tag_ids.push(id(81));
+  entry.archived = true;
+  entry.title = 'Edited';
+  entry.field_values = { ...entry.field_values,
+    [ids.fields.read]: { type: 'boolean', value: true }, [ids.fields.starred]: { type: 'boolean', value: true } };
+  const query = '?entry_id=' + entry.id;
+  expect((await reimport(query, 'invalid')).status).toBe(401);
+  expect((await reimport('')).status).toBe(400);
+  expect((await reimport('?entry_id=x')).status).toBe(400);
+  expect(await (await reimport(query)).json()).toEqual({ queued: 1 });
+  expect(await (await reimport(query)).json()).toEqual({ queued: 0 });
+  failOnce('body', 409, { error: 'entry_changed' });
+  await run();
+  expect((await status()).messages[0]?.stage).toBe('reimport');
+  await run(30_000);
+  expect(fake.entries).toHaveLength(1);
+  expect(entry).toMatchObject({ archived: true, title: 'Edited', tag_ids: [ids.tagId, id(81)], body: 'Hello' });
+  expect(email()).toMatchObject({ read: true, starred: true, rawEml: previous.rawEml,
+    messageId: previous.messageId, threadId: previous.threadId, snippet: 'Hello' });
+  expect(email().importWarnings).toBeUndefined();
+  expect(email().attachments).toHaveLength(3);
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(6);
+  expect(await stub().reimport(entry.id)).toBe(1);
+  await run();
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(6);
+  expect(fake.entries).toHaveLength(1);
+});
+
+test.each(['read', 'body', 'fields'])('deletion before %s during reimport never creates a replacement', async stage => {
+  await deliver(mail, 'original');
+  const entry = fake.entries[0]!;
+  expect(await stub().reimport(entry.id)).toBe(1);
+  fake.calls.length = 0;
+  fake.intercept = call => {
+    if (call === stage) entry.deleted = true;
+    return undefined;
+  };
+  await run();
+  expect(entry.deleted).toBe(true);
+  expect(fake.calls).not.toContain('create');
+  expect(await status()).toMatchObject({ gate: null, counts: { done: 1 } });
+});
+
+test('only retained originals can be reimported and failed updates resume without creating entries', async () => {
+  settings.INBOX_CONFIG = { accounts, rules: [], rawRetentionDays: 1 };
+  await deliver(mail, 'original');
+  const entry = fake.entries[0]!;
+  failOnce('fields', 400);
+  expect(await stub().reimport(entry.id)).toBe(1);
+  await run();
+  expect((await status()).counts.failed).toBe(1);
+  expect(await stub().retry()).toBe(1);
+  await run(86_400_000);
+  expect(fake.entries).toHaveLength(1);
+  expect(fake.calls.filter(call => call === 'fields')).toHaveLength(2);
+  expect(await stub().reimport(entry.id)).toBe(0);
+  expect(await settings.RAW.head('original')).toBeNull();
+});
+
+test('a waiting delivery gets a turn between batches without resending earlier files', async () => {
+  const many = { ...mail, attachments: Array.from({ length: 40 }, (_, n) => part('file' + n)) };
+  vi.mocked(parseMail).mockResolvedValue(many).mockResolvedValueOnce(many).mockResolvedValueOnce({ ...mail, messageId: 'next' });
+  await receive('many');
+  await receive('next');
+  await run();
+  expect(fake.entries).toHaveLength(0);
+  await run();
+  expect(email().messageId).toBe('next');
+  await run(1);
+  expect(email(1).attachments).toHaveLength(40);
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(40);
 });
