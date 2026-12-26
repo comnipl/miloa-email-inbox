@@ -144,10 +144,10 @@ export class Ledger {
     this.gate = undefined;
   }
 
-  yieldToWaiting(id: number) {
+  yieldToNewMail(id: number) {
     const now = Date.now();
-    const another = this.sql.exec("SELECT id FROM mail WHERE state = 'queued' AND id != ? AND next_at <= ? LIMIT 1",
-      id, now).next().value;
+    const another = this.sql.exec(`SELECT id FROM mail WHERE state = 'queued' AND thread_id IS NULL
+      AND next_at <= ? LIMIT 1`, now).next().value;
     if (another) this.defer(id, now + 1);
     return !!another;
   }

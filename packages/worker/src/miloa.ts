@@ -45,7 +45,9 @@ function classify(stage: Stage, response: Response, data: Problem) {
     return new Failure(stage, 'wait', safeCode, status,
       until === undefined ? undefined : Math.min(Math.max(until, Date.now() + 1000), Date.now() + 86_400_000));
   }
-  if (stage === 'reimport' && status === 409) return new Failure(stage, 'retry', safeCode, status);
+  if (stage === 'reimport' && (status === 403 || status === 409)) {
+    return new Failure(stage, status === 409 && code === 'entry_changed' ? 'retry' : 'reject', safeCode, status);
+  }
   if (status >= 500 || status === 408 || (stage === 'put' && status === 404)) {
     return new Failure(stage, 'retry', safeCode, status);
   }
@@ -151,20 +153,22 @@ export class Miloa {
   }
 
   read(id: string) {
-    return request<{ revision: string; tag_ids: string[]; field_values: FieldValues }>(
+    return request<{ id: string; revision: string; tag_ids: string[]; field_values: FieldValues }>(
       'reimport', this.base + '/entries/' + id, { headers: this.headers },
     );
   }
 
-  async replaceContent(id: string, revision: string, entry: { body: string; field_values: FieldValues }) {
-    const url = this.base + '/entries/' + id;
-    await request('reimport', url + '/body', {
-      method: 'PUT', headers: this.headers, body: JSON.stringify({ body: entry.body, expected_revision: revision }),
+  replaceBody(id: string, revision: string, body: string) {
+    return request('reimport', this.base + '/entries/' + id + '/body', {
+      method: 'PUT', headers: this.headers, body: JSON.stringify({ body, expected_revision: revision }),
     });
+  }
+
+  replaceContentFields(id: string, values: FieldValues) {
     const fields = this.ids.fields;
     const keys = [fields.snippet, fields.htmlBody, fields.attachments, fields.inlineAssets, fields.rawEml, fields.importWarnings];
-    const field_values = Object.fromEntries(keys.map(key => [key, entry.field_values[key] ?? null]));
-    await request('reimport', url, {
+    const field_values = Object.fromEntries(keys.map(key => [key, values[key] ?? null]));
+    return request('reimport', this.base + '/entries/' + id, {
       method: 'PATCH', headers: this.headers, body: JSON.stringify({ field_values }),
     });
   }

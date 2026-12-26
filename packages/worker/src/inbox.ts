@@ -109,7 +109,9 @@ export class Inbox extends DurableObject<Env> {
         return this.finish(api, id, entry, !!row.archive);
       }
     }
+    if (entryId && row.starts > 3) throw new Failure('reimport', 'reject', 'repeated_interruptions');
     const current = entryId ? await api.read(entryId) : undefined;
+    if (current && current.id !== entryId) throw new Failure('reimport', 'reject', 'entry_merged');
     if (current && !current.tag_ids.includes(ids.tagId)) throw new Failure('reimport', 'reject', 'email_tag_missing');
     let raw: ArrayBuffer;
     try {
@@ -123,20 +125,31 @@ export class Inbox extends DurableObject<Env> {
     const includeRawEml = config.rawEml === 'always' || !!current?.field_values[ids.fields.rawEml];
     let parsed: ParsedMail;
     try {
-      // Three attempts that never returned suggest that this message exhausts the isolate.
-      parsed = await parseMail(raw, { includeRawEml, headersOnly: row.starts > 3 });
+      const mode = current ? 'reimport' : row.starts === 4 ? 'bodyOnly' : 'normal';
+      parsed = await parseMail(raw, { includeRawEml, mode, headersOnly: row.starts > 4 });
     } catch (error) {
+      if (current) throw new Failure('reimport', 'reject', 'parse_failed');
       console.error(JSON.stringify({ stage: 'parse', code: errorName(error), id }));
       parsed = await parseMail(raw, { headersOnly: true });
     }
     const identity = this.ledger.identify(row, config, parsed);
     if (!identity) return;
+    const previousWarnings = current?.field_values[ids.fields.importWarnings];
+    if (previousWarnings?.type === 'text') {
+      const actions = previousWarnings.value.split('\n').filter(line =>
+        line.startsWith('Tags omitted (') || line.startsWith('Archive failed: '));
+      parsed = { ...parsed, warnings: [...actions, ...parsed.warnings] };
+    }
     const entry = draft(parsed, raw, row, identity, config, ids);
+    const reused = new Map<string, MailPart>();
     let sent = 0;
     const upload = async (source: MailPart) => {
       const part = await hashed(source);
       const previous = this.ledger.file(id, part.hash);
-      if (previous) return previous;
+      if (previous) {
+        reused.set(previous, source);
+        return previous;
+      }
       const uploaded = await api.upload(part,
         file => this.ledger.saveFile(id, part.hash, file),
         file => this.ledger.forgetFile(id, file));
@@ -147,34 +160,49 @@ export class Inbox extends DurableObject<Env> {
     let incomplete = entry.incomplete;
     for (const part of entry.files) {
       if (sent === 32) {
-        if (this.ledger.yieldToWaiting(id)) return;
+        if (this.ledger.yieldToNewMail(id)) return;
         sent = 0;
       }
       const file = await upload(part);
       if (file) files.set(part, file);
       else incomplete = true;
     }
-    const rawEml = incomplete ? await upload(entry.original) : undefined;
-    if (current && entryId) {
-      await api.replaceContent(entryId, current.revision, entry.create(files, rawEml));
-      return this.ledger.done(id);
-    }
+    let rawEml = incomplete ? await upload(entry.original) : undefined;
+    if (current && entryId) await api.replaceBody(entryId, current.revision, entry.body);
     let tagError: string | undefined;
     for (;;) {
       const payload = entry.create(files, rawEml, tagError);
-      this.ledger.creating(id, entry.archive);
       let result: { id: string };
       try {
+        if (entryId) {
+          await api.replaceContentFields(entryId, payload.field_values);
+          return this.ledger.done(id);
+        }
+        this.ledger.creating(id, entry.archive);
         result = await api.create(payload);
       } catch (error) {
-        if (error instanceof Failure && error.refused) {
-          // A refusal says nothing about an earlier create whose answer was lost.
-          if (!uncertain) this.ledger.clearCreate(id);
-          const permanent = error.kind === 'pause' || error.kind === 'reject';
-          if (!tagError && entry.tags.length && permanent && error.status !== 401) {
-            tagError = error.code;
-            continue;
+        if (!(error instanceof Failure) || !error.refused) throw error;
+        // A refusal says nothing about an earlier create whose answer was lost.
+        if (!entryId && !uncertain) this.ledger.clearCreate(id);
+        const missing = error.fileId;
+        const source = missing && reused.get(missing);
+        if (missing && source) {
+          reused.delete(missing);
+          this.ledger.forgetFile(id, missing);
+          const replacement = await upload(source);
+          for (const [part, file] of files) {
+            if (file !== missing) continue;
+            if (replacement) files.set(part, replacement);
+            else files.delete(part);
           }
+          if (rawEml === missing) rawEml = replacement;
+          else if (!replacement && !rawEml) rawEml = await upload(entry.original);
+          continue;
+        }
+        const permanent = error.kind === 'pause' || error.kind === 'reject';
+        if (!entryId && !tagError && entry.tags.length && permanent && error.status !== 401) {
+          tagError = error.code;
+          continue;
         }
         throw error;
       }

@@ -92,8 +92,9 @@ export function draft(
     omit('A file was omitted to make room for the original.');
   }
 
+  const body = prepareEmailBody(parsed.body);
   return {
-    archive: actions.archive, tags, files: files(), incomplete,
+    body, archive: actions.archive, tags, files: files(), incomplete,
     original: { filename: 'message.eml', contentType: 'message/rfc822', bytes: new Uint8Array(raw) },
     create(uploaded: ReadonlyMap<MailPart, string>, rawEml?: string, tagError?: string) {
       const report = [...tagError ? [`Tags omitted (${tagError}): ${tags.join(', ')}`] : [], ...warnings];
@@ -101,7 +102,7 @@ export function draft(
       if (omitted) report.push('Files were omitted by the upload size limit.');
       if ((incomplete || omitted) && !rawEml) report.push('The original was omitted by the upload size limit.');
       return {
-        title, body: prepareEmailBody(parsed.body), tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
+        title, body, tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
         field_values: encodeEmail({
           ...fields(part => uploaded.get(part), rawEml),
           importWarnings: report.length ? fieldText(report.join('\n')) : undefined,

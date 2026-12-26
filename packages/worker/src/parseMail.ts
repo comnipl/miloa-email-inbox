@@ -129,30 +129,40 @@ async function headersOnly(raw: ArrayBuffer): Promise<MimeMessage> {
   }
 }
 
-async function readMime(raw: ArrayBuffer, skipContent: boolean) {
-  if (skipContent) return { mail: await headersOnly(raw), warning: 'Only headers were imported.' };
+type ParseOptions = { includeRawEml?: boolean; headersOnly?: boolean; mode?: 'normal' | 'reimport' | 'bodyOnly' };
+
+async function readMime(raw: ArrayBuffer, { headersOnly: skipContent, mode }: ParseOptions) {
+  const large = raw.byteLength > MAX_MIME_MIB * 1024 * 1024;
+  if (skipContent || (mode === 'bodyOnly' && !large)) {
+    return { mail: await headersOnly(raw), warning: 'Only headers were imported.' };
+  }
   const parser = new PostalMime({ forceRfc822Attachments: true });
-  const truncated = raw.byteLength > MAX_MIME_MIB * 1024 * 1024 ? limitParts(parser) : undefined;
+  const truncated = large ? limitParts(parser) : undefined;
   const mail = await parser.parse(raw).catch(() => undefined);
   if (mail?.headers.length && !parser.invalidMultipart) {
+    if (mode === 'bodyOnly') return {
+      mail: { ...mail, attachments: [] }, omitHtml: true,
+      warning: 'Only body text was imported after repeated interruptions. See the original.',
+    };
     if (truncated?.size) return {
       mail, omitHtml: truncated.has('text/html'),
       warning: `Only part of the message body was read (${[...truncated].join(', ')}). See the original.`,
     };
     return { mail };
   }
+  if (mode === 'reimport') throw new Error('Could not parse MIME content');
   return { mail: await headersOnly(raw), warning: 'Could not parse MIME content. Only headers were imported.' };
 }
 
-export async function parseMail(raw: ArrayBuffer, { includeRawEml = false, headersOnly = false } = {}): Promise<ParsedMail> {
-  const { mail, warning, omitHtml } = await readMime(raw, headersOnly);
+export async function parseMail(raw: ArrayBuffer, options: ParseOptions = {}): Promise<ParsedMail> {
+  const { mail, warning, omitHtml } = await readMime(raw, options);
   const warnings = warning ? [warning] : [];
   const { body, snippet, cids } = mailText(mail.text, mail.html);
   if (omitHtml) {
     mail.html = undefined;
     cids.clear();
   }
-  const { attachments, inlineAssets, needsRawEml, omitted } = files(mail, cids, includeRawEml || Boolean(warning));
+  const { attachments, inlineAssets, needsRawEml, omitted } = files(mail, cids, !!options.includeRawEml || Boolean(warning));
   if (omitted) warnings.push(`File limit of ${FILE_LIMIT} reached. Omitted ${omitted}.`);
 
   const date = new Date(mail.date ?? '');

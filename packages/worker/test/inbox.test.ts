@@ -852,3 +852,102 @@ test('a waiting delivery gets a turn between batches without resending earlier f
   expect(email(1).attachments).toHaveLength(40);
   expect(fake.calls.filter(call => call === 'put')).toHaveLength(40);
 });
+
+test.each(['throw', 'invalid', 'repeated stop'])('a failed reparse (%s) leaves the original entry intact', async mode => {
+  await deliver(rich, 'original', undefined, 'Subject: bad\r\nContent-Type: multipart/mixed\r\n\r\nbroken');
+  const original = structuredClone(fake.entries[0]!);
+  expect(await stub().reimport(original.id)).toBe(1);
+  fake.calls.length = 0;
+  if (mode === 'throw') vi.mocked(parseMail).mockRejectedValueOnce(new Error('parse failed'));
+  else if (mode === 'invalid') vi.mocked(parseMail).mockImplementation(parseReal);
+  else await runInDurableObject(stub(), (_, state) => { state.storage.sql.exec('UPDATE mail SET starts = 3'); });
+  await run();
+  expect(fake.entries).toEqual([original]);
+  expect(fake.calls).not.toContain('body');
+  expect(await status()).toMatchObject({ gate: null, counts: { failed: 1 } });
+});
+
+test.each([['read', 403], ['body', 403], ['fields', 403], ['body', 409]] as const)(
+  'a permanent reimport refusal during %s (%i) does not pause delivery', async (stage, code) => {
+    await deliver(mail, 'original');
+    expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
+    failOnce(stage, code, { error: code === 409 ? 'entry_merged' : 'forbidden' });
+    await run();
+    expect(await status()).toMatchObject({ gate: null, counts: { failed: 1 } });
+    await deliver({ ...mail, messageId: 'next' }, 'next');
+    expect(email(1).messageId).toBe('next');
+  });
+
+test('reimport refreshes parsing warnings and retains rule failures', async () => {
+  const warnings = ['Tags omitted (forbidden): ' + id(80), 'Archive failed: forbidden'];
+  await deliver({ ...mail, warnings: [...warnings, 'Only headers were imported.'] }, 'original');
+  expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
+  vi.mocked(parseMail).mockResolvedValue({ ...mail, warnings: ['Invalid Date header.'] });
+  await run();
+  expect(email().importWarnings?.split('\n').sort()).toEqual([...warnings, 'Invalid Date header.'].sort());
+});
+
+test('repairs multiple lost PUTs in one alarm after connectivity returns', async () => {
+  vi.mocked(parseMail).mockResolvedValue({ ...mail, attachments: Array.from({ length: 8 }, (_, i) => part('f' + i)) });
+  await receive();
+  fake.intercept = call => { if (call === 'put') throw new Error('connection lost'); return undefined; };
+  await run();
+  for (let i = 0; i < 6; i++) await run(3_600_000);
+  fake.intercept = undefined;
+  await run(3_600_000);
+  expect((await status()).counts.done).toBe(1);
+  expect(email().attachments?.map(file => fake.files.get(file)?.data)).toEqual(Array.from({ length: 8 }, (_, i) => 'f' + i));
+  expect([...fake.files.values()].filter(file => file.data !== undefined)).toHaveLength(8);
+});
+
+test('repeated stops on a large attachment preserve the text before falling back to headers', async () => {
+  await receive('large', undefined, largeMessage());
+  await runInDurableObject(stub(), (_, state) => { state.storage.sql.exec('UPDATE mail SET starts = 3'); });
+  fake.maxSize = 25 * 1024 * 1024;
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  await run();
+  expect(fake.entries[0]?.body).toBe('Hello');
+  expect(email().attachments).toEqual([]);
+  expect(email().htmlBody).toBeUndefined();
+  expect(email().importWarnings).toContain('repeated interruptions');
+  expect(fake.files.get(email().rawEml!)?.data === largeMessage()).toBe(true);
+});
+
+test('two messages with many files do not keep yielding to each other', async () => {
+  const many = { ...mail, attachments: Array.from({ length: 70 }, (_, n) => part('file' + n)) };
+  vi.mocked(parseMail).mockResolvedValue(many).mockResolvedValueOnce(many).mockResolvedValueOnce({ ...many, messageId: 'next' });
+  await receive('many');
+  await receive('next');
+  await run();
+  await run(1);
+  await run(1);
+  expect((await status()).counts.done).toBe(2);
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(140);
+});
+
+test('a merged entry is rejected before sending files or writing to the merge target', async () => {
+  await deliver(mail, 'original');
+  expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
+  vi.mocked(parseMail).mockResolvedValue(rich);
+  fake.intercept = call => call === 'read' ? Response.json({ ...fake.entries[0], id: id(9000) }) : undefined;
+  fake.calls.length = 0;
+  await run();
+  expect(fake.calls).toEqual(['schema', 'read']);
+  expect((await status()).counts.failed).toBe(1);
+});
+
+test('reimport repairs lost attachment PUTs without writing the body twice', async () => {
+  await deliver(mail, 'original');
+  expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
+  vi.mocked(parseMail).mockResolvedValue(rich);
+  fake.intercept = call => { if (call === 'put') throw new Error('connection lost'); return undefined; };
+  await run();
+  await run(30_000);
+  fake.intercept = undefined;
+  await run(60_000);
+  expect(fake.calls.filter(call => call === 'body')).toHaveLength(1);
+  expect((await status()).counts.done).toBe(1);
+  expect(fake.files.get(email().htmlBody!)?.data).toBe('<b>hi</b>');
+  expect(fake.files.get(email().attachments![0]!)?.data).toBe('report');
+  expect(fake.files.get(email().inlineAssets![0]!.file)?.data).toBe('picture');
+});
