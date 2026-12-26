@@ -12,6 +12,7 @@
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@comnipl/miloa-plugin-contract": "0.2.0",
     "@types/react": "19.3.3",
     "vite": "8.4.0"
   }
