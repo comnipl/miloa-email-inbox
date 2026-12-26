@@ -4,7 +4,7 @@ import { loadList, reloadList, type List } from './list';
 import { criteria, decode, readThread, type Query, type Source, type Thread } from './search';
 
 interface Host extends Source, Writer {
-  get: (id: string) => Promise<Entry>;
+  get: (id: string) => Promise<Entry | null>;
   count: (params: CountEntries) => Promise<number>;
 }
 
@@ -160,7 +160,7 @@ export class Mailbox {
   message(id: string) {
     return new Live(this, async () => {
       const entry = await this.host.get(id);
-      return entry.deleted_at || !entry.tag_ids.includes(this.host.ids.tagId) ? [] : [decode(entry, this.host.ids)];
+      return !entry || entry.deleted_at || !entry.tag_ids.includes(this.host.ids.tagId) ? [] : [decode(entry, this.host.ids)];
     }, editThread);
   }
 

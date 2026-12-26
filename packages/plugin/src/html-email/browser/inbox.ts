@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import type { CountEntries, SearchEntries, UpdateEntry } from '@comnipl/miloa-plugin-contract';
-import { chromium } from 'playwright';
+import { chromium, firefox, webkit, type BrowserType } from 'playwright';
 import { ids, message, tag, TestHost } from '../../data/testHost';
 import { openPlugin } from './host';
 import manifest from '../../../manifest.json' with { type: 'json' };
 
-async function inbox(t: TestContext, host: TestHost) {
-  const browser = await chromium.launch();
+async function inbox(t: TestContext, host: TestHost, engine: BrowserType = chromium) {
+  const browser = await engine.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
   const reads: string[] = [];
@@ -97,6 +97,7 @@ await test('keyboard actions follow the open row after selection and keep its po
   const host = new TestHost(Array.from({ length: 8 }, (_, i) => message(i + 1, { read: true })));
   const { outer, page } = await inbox(t, host);
   await outer.getByText('Subject 4').click();
+  await outer.getByRole('button', { name: 'Threads' }).click();
   await outer.getByRole('checkbox').first().click();
   await outer.getByRole('button', { name: 'End selection' }).click();
   await page.keyboard.press('e');
@@ -136,6 +137,9 @@ await test('a filtered-out message stays live and a workspace denial has a speci
   host.beforeWrite = async () => { throw new Error('insufficient permission'); };
   await button('Archive').click();
   await outer.getByText('You don’t have permission to edit them.').waitFor();
+  host.data = [];
+  await page.evaluate(() => Reflect.get(window, 'notify')());
+  await outer.getByText('This email is no longer available').waitFor();
 });
 
 await test('filter-only empty results and keyboard date entry', async t => {
@@ -155,4 +159,92 @@ await test('filter-only empty results and keyboard date entry', async t => {
   const dates = host.pages.filter(p => JSON.stringify(p.filter).includes('"gte"'));
   assert.equal(dates.length, 1);
   assert(JSON.stringify(dates[0]).includes(new Date('2026-12-01T00:00:00').toISOString()));
+});
+
+for (const engine of [chromium, firefox, webkit]) {
+  await test(`${engine.name()} keeps keyboard focus across HTML messages and moves it to search`, async t => {
+    const host = new TestHost([1, 2, 3].map(i => message(i, { read: true, htmlBody: ids.fields.htmlBody })));
+    const { outer, page, release } = await inbox(t, host, engine);
+    release();
+    const heading = (n: number) => outer.getByRole('heading', { name: 'Subject ' + n });
+    const body = outer.frameLocator('iframe').getByText('Readable now');
+    await outer.getByText('Subject 3').click();
+    await body.click();
+    await page.keyboard.press('j');
+    await heading(2).waitFor();
+    await page.keyboard.press('j');
+    await heading(1).waitFor();
+    await body.click();
+    await page.keyboard.press('/');
+    const input = outer.locator('input[aria-label="Search emails"]');
+    await outer.locator('.search input:focus').waitFor();
+    await page.keyboard.type('subject');
+    assert.equal(await input.inputValue(), 'subject');
+    assert.deepEqual(host.writes, []);
+    await page.locator('iframe').evaluate(el => { el.style.width = '600px'; });
+    await outer.locator('[aria-label="Back to list"]').click();
+    await outer.locator('.summary').first().click();
+    await body.click();
+    await page.keyboard.press('/');
+    await outer.locator('.search input:focus').waitFor();
+  });
+}
+
+await test('archive during a detail read uses the new row and advances past it in All Mail', async t => {
+  const host = new TestHost([1, 2, 3].map(i => message(i, { read: true })));
+  const { outer, page } = await inbox(t, host);
+  await outer.getByRole('button', { name: 'Mailbox' }).click();
+  await outer.getByText('All Mail', { exact: true }).click();
+  await outer.getByText('Subject 3').click();
+  await outer.getByRole('heading', { name: 'Subject 3' }).waitFor();
+  const get = host.get.bind(host);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  host.get = async id => {
+    if (id === '2') await gate;
+    return get(id);
+  };
+  await page.keyboard.press('j');
+  await outer.getByText('Loading email').waitFor();
+  await page.keyboard.press('e');
+  await outer.getByText('Email archived').waitFor();
+  assert.deepEqual(host.writes, ['2']);
+  release();
+  await page.keyboard.press('j');
+  await outer.getByRole('heading', { name: 'Subject 1' }).waitFor();
+});
+
+await test('exiting bulk mode keeps the scroll position and a removed tail stays navigable', async t => {
+  const host = new TestHost(Array.from({ length: 25 }, (_, i) => message(i + 1, { read: true })));
+  const { outer, page } = await inbox(t, host);
+  await outer.locator('.summary').first().click();
+  const check = outer.getByRole('checkbox');
+  await check.nth(20).click();
+  const scrollTop = () => outer.locator('.scroll').evaluate(el => el.scrollTop);
+  const position = await scrollTop();
+  assert(position > 0);
+  await outer.getByRole('button', { name: 'End selection' }).click();
+  assert.equal(await scrollTop(), position);
+  await page.keyboard.press('Escape');
+  for (const i of [22, 23, 24]) await check.nth(i).click();
+  await page.keyboard.press('e');
+  await outer.getByText('3 emails archived').waitFor();
+  await page.keyboard.press('j');
+  await outer.getByRole('heading', { name: 'Subject 4' }).waitFor();
+  await page.keyboard.press('k');
+  await outer.getByRole('heading', { name: 'Subject 5' }).waitFor();
+});
+
+await test('account tabs retain mailbox states and plain links end at sentence boundaries', async t => {
+  const host = new TestHost([
+    message(1, { read: true }, { body: '(https://example.test/a) https://example.test/b。続き https://example.test/w_(x)' }),
+    message(2, { account: 'work' }, { archived_at: 'archived' }),
+  ]);
+  const { outer } = await inbox(t, host);
+  await outer.getByText('Subject 1').click();
+  await outer.locator('.plain').waitFor();
+  assert.deepEqual(await outer.locator('.plain .link').allTextContents(),
+    ['https://example.test/a', 'https://example.test/b', 'https://example.test/w_(x)']);
+  await outer.getByRole('button', { name: 'work' }).click();
+  await outer.getByText('No emails in Inbox').waitFor();
 });

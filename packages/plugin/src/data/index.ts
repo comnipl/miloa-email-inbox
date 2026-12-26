@@ -1,4 +1,4 @@
-import type { PluginClient } from '@comnipl/miloa-plugin-sdk';
+import { PluginRpcError, type PluginClient } from '@comnipl/miloa-plugin-sdk';
 import { useMiloa, useTags, useWatch } from '@comnipl/miloa-plugin-sdk/react';
 import { parseEmailIds, type EmailIds } from '@inbox/schema';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -46,7 +46,10 @@ export function useMailbox(client: PluginClient, ids: EmailIds) {
   const { baseFilter } = useMiloa();
   const box = useMemo(() => new Mailbox({
     ids, baseFilter,
-    get: id => client.request('entries.get', { id }),
+    get: id => client.request('entries.get', { id }).catch(error => {
+      if (error instanceof PluginRpcError && error.code === 'api_error' && error.message === 'entry not found') return null;
+      throw error;
+    }),
     search: params => client.request('entries.search', params),
     count: async params => (await client.request('entries.counts', params)).total,
     update: (id, update) => client.request('entries.update', { id, update }),

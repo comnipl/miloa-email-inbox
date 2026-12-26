@@ -28,6 +28,7 @@ function Problems({ problems, open }: { problems: Problem[]; open: (id: string) 
 }
 
 interface ListProps {
+  search: boolean;
   list: ReturnType<typeof useMailList>;
   query: Query;
   tags: readonly Tag[];
@@ -42,20 +43,16 @@ interface ListProps {
 
 function Item({ row, tags, selected, toggle, open, current, cursor }: Pick<ListProps,
   'tags' | 'selected' | 'toggle' | 'open' | 'current' | 'cursor'> & { row: Row }) {
-  const ref = useRef<HTMLDivElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const held = useRef(false);
   function cancel() { clearTimeout(timer.current); }
   useEffect(() => cancel, []);
-  useEffect(() => {
-    if (cursor === row.key) ref.current?.scrollIntoView({ block: 'nearest' });
-  }, [cursor, row.key]);
   const { latest, members, key } = row;
   const checked = selected.has(key);
   const active = selected.size ? checked : current === key;
   const labels = tags.filter(tag => members.some(mail => mail.tags.includes(tag.id)));
   const names = [...new Set(members.map(sender))];
-  return <div ref={ref} className={'row' + (row.unread ? ' unread' : '') + (active ? ' active' : '')}
+  return <div className={'row' + (row.unread ? ' unread' : '') + (active ? ' active' : '')}
     data-cursor={cursor === key}>
     <button className="check" role="checkbox" aria-checked={checked} aria-label={'Select ' + latest.title}
       onClick={() => toggle(row)}><span>{checked && <Icon name="check" size={12} />}</span></button>
@@ -90,7 +87,7 @@ export function List(props: ListProps) {
   const { list, query, selected, scroll } = props;
   const empty = !list.rows.length && !list.problems.length;
   const searching = !!(query.text?.trim() || query.unread || query.starred || query.attachments ||
-    query.since || query.before || query.account);
+    query.since || query.before || (props.search && query.account));
   const first = () => {
     scroll.current?.scrollTo(0, 0);
     void list.first();

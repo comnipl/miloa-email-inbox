@@ -2,7 +2,7 @@ import type { PluginClient } from '@comnipl/miloa-plugin-sdk';
 import type { Tag } from '@comnipl/miloa-plugin-contract';
 import { useMiloa } from '@comnipl/miloa-plugin-sdk/react';
 import type { EmailIds } from '@inbox/schema';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useConversation, useEmailBinding, useMailbox, useMailList, useUnreadCount, type Mailbox, type Query } from './data';
 import { useActions, Tools, type Row } from './actions';
 import { List, Loading } from './List';
@@ -46,7 +46,14 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
   const [opened, setOpened] = useState<Row>();
   const [cursor, setCursor] = useState<string>();
   const [selected, select] = useState(new Set<string>());
-  const lastIndex = useRef(0);
+  const lastRow = useRef<{ key: string; index: number } | null>(null);
+  const main = useRef<HTMLElement>(null);
+  const [focusSearch, requestSearchFocus] = useState(false);
+  useLayoutEffect(() => {
+    if (!focusSearch) return;
+    main.current?.querySelector<HTMLInputElement>('.search input')?.focus();
+    requestSearchFocus(false);
+  }, [focusSearch]);
   const scroll = useRef<HTMLDivElement>(null);
   const list = useMailList(box, { ...query, text });
   const conversation = useConversation(box, opened?.latest.id, opened?.thread);
@@ -57,8 +64,8 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
   const currentKey = bulk ? cursor : opened?.key;
   const index = list.rows.findIndex(row => row.key === currentKey);
   useEffect(() => {
-    if (index >= 0) lastIndex.current = index;
-  }, [index]);
+    if (currentKey && index >= 0) lastRow.current = { key: currentKey, index };
+  }, [currentKey, index]);
   const actions = useActions(client, box, ids => {
     setOpened(current => current && ids.includes(current.latest.id) ? undefined : current);
     select(current => current === selected ? new Set() : current);
@@ -71,7 +78,7 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
     setQuery(previous => ({ ...previous, ...patch }));
     select(new Set());
     setCursor(undefined);
-    lastIndex.current = 0;
+    if (index < 0) lastRow.current = null;
     scroll.current?.scrollTo(0, 0);
   }
   function closeSearch() {
@@ -101,20 +108,24 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
       return;
     }
     const current = list.rows[index];
-    const target = bulk ? selection : conversation.selection;
+    const target = bulk ? selection : conversation.loading && current ? [current] : conversation.selection;
     switch (key) {
       case '/':
         select(new Set());
         if (matchMedia('(width < 720px)').matches) setOpened(undefined);
         setSearch(true);
-        document.querySelector<HTMLInputElement>('.search input')?.focus();
+        requestSearchFocus(true);
         break;
       case 'j':
       case 'k': {
-        const position = index < 0 ? lastIndex.current : index;
-        const offset = key === 'k' ? -1 : index < 0 ? 0 : 1;
-        const next = list.rows[Math.max(0, position + offset)];
+        const last = lastRow.current;
+        const anchor = index >= 0 ? index : list.rows.findIndex(row => row.key === last?.key);
+        const position = anchor >= 0 ? anchor : last?.index ?? 0;
+        const offset = key === 'k' ? -1 : anchor >= 0 ? 1 : 0;
+        const nextIndex = Math.min(list.rows.length - 1, Math.max(0, position + offset));
+        const next = list.rows[nextIndex];
         if (next) {
+          scroll.current?.querySelectorAll('.row')[nextIndex]?.scrollIntoView({ block: 'nearest' });
           if (bulk) setCursor(next.key);
           else open(next);
         }
@@ -144,7 +155,7 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
     return () => document.removeEventListener('keydown', handle);
   });
   const folder = query.folder === 'all' || query.folder === 'starred' ? query.folder : 'inbox';
-  return <main className={opened ? 'reading' : ''}>
+  return <main ref={main} tabIndex={-1} className={opened ? 'reading' : ''}>
     <section className="mailbox" aria-label="Mail list">
       {bulk ? <div className="toolbar bulk">
         <button className="select-all" aria-label="Select all loaded emails" onClick={() =>
@@ -175,12 +186,15 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
         {accounts.map(account => <Account key={account} box={box} account={account} active={query.account === account}
           choose={() => set({ account })} />)}
       </div>}
-      <List list={list} tags={tags} selected={bulk ? selected : new Set()} toggle={toggle} open={open}
+      <List search={search} list={list} tags={tags} selected={bulk ? selected : new Set()} toggle={toggle} open={open}
         openEntry={actions.open} current={opened?.key} cursor={currentKey} query={{ ...query, text }} scroll={scroll} />
     </section>
     <section className="reader" aria-label="Reading pane">
       {opened ? <Reader key={JSON.stringify([opened.key, opened.latest.id])} conversation={conversation}
-        shortcut={shortcut} tags={tags} actions={actions} external={options.externalImages}
+        shortcut={key => {
+          main.current?.focus({ preventScroll: true });
+          shortcut(key);
+        }} tags={tags} actions={actions} external={options.externalImages}
         client={client} back={() => { setOpened(undefined); setCursor(undefined); }} /> :
         <Status icon="empty" title="Select an email to read" />}
     </section>
