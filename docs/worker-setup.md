@@ -167,7 +167,11 @@ Fallback forwarding is recommended for the first few weeks. Both fallback forwar
    3. Open the email from Cloudflare and select **Verify email address**.
 
 2. Review the optional secrets before setting them:
-   - `FALLBACK_FORWARD_TO`: forwards every received message to this address, whether or not storing in R2 succeeded. Use a mailbox that does not forward back to this Worker, directly or indirectly, or mail will loop (never use a Gmail account that forwards to this Worker). If storing fails and the sender retries, the fallback mailbox can receive the message twice. A failed forward is logged as `forward_failed` and does not fail message ingestion.
+   - `FALLBACK_FORWARD_TO`: attempts to forward a copy once on direct deliveries (messages whose SMTP envelope recipient is not listed in `forwardingRecipients`), adding the `X-Miloa-Inbox-Copy: 1` header. When `forwardingRecipients` is omitted or empty, every delivery without `X-Miloa-Inbox-Copy` is treated as direct.
+     - Copies are skipped when the SMTP envelope recipient is in `forwardingRecipients` or when the incoming message already carries `X-Miloa-Inbox-Copy` (the header still stops a copy even if `forwardingRecipients` is misconfigured, as long as intermediate relays preserve it).
+     - You may point `FALLBACK_FORWARD_TO` to a mailbox that forwards back to this Worker (such as a forwarding Gmail account) only if the return address on this Worker is listed in `forwardingRecipients`. If that return address is omitted and an intermediate provider strips `X-Miloa-Inbox-Copy`, loop prevention cannot be guaranteed. A sender who includes `X-Miloa-Inbox-Copy` on an incoming message also suppresses the fallback copy.
+     - If `INBOX_CONFIG` is unreadable or invalid, the Worker skips sending the fallback copy (logging `invalid_config`), still stores the raw `.eml` in R2 and registers it in the queue, and pauses ingestion until fixed. A retry does not send the skipped copy.
+     - When `INBOX_CONFIG` is valid, the Worker still attempts the fallback copy even if storing in R2 or registering in the queue fails. If storing fails and the sender retries, the fallback mailbox can receive the message twice. A failed forward is logged as `forward_failed` and does not fail message ingestion.
    - `ALERT_FROM` and `ALERT_TO`: sends an email when ingestion pauses or a message fails (at most one alert per hour). `packages/worker/wrangler.jsonc` already defines the `ALERT_EMAIL` binding. Set `ALERT_FROM` to an address on a domain onboarded to Email Service (Email Routing alone is enough when `ALERT_TO` is a verified destination address; see [Cloudflare Email Service limits: Verified destination addresses](https://developers.cloudflare.com/email-service/platform/limits/#verified-destination-addresses)). Set `ALERT_TO` to a verified destination address outside this inbox so alerts do not wait in a paused queue.
 
 3. From `packages/worker`, set each secret you want to enable:
@@ -205,6 +209,8 @@ Do this only after Step 7 works, because Gmail sends a confirmation message to t
 
 **Mail delivery effect:** Enabling Gmail forwarding sends a copy of incoming non-spam mail to your routed address as soon as you save settings. It does not change Gmail's MX records; keeping **Keep Gmail's copy in the Inbox** leaves existing mail delivery in Gmail unchanged.
 
+Before enabling Gmail forwarding, list the routed address in [`forwardingRecipients`](#forwardingrecipients) if this Worker sends copies back to Gmail or if Gmail collects mail for several addresses. To move those addresses to the Worker later, follow [Switch from forwarding to direct delivery](#switch-from-forwarding-to-direct-delivery).
+
 In Gmail on a computer ([Automatically forward Gmail messages to another account](https://support.google.com/mail/answer/10957)):
 
 1. Open **Settings > See all settings > Forwarding and POP/IMAP**.
@@ -226,16 +232,33 @@ Required array with at least one account object:
 | --- | --- | --- |
 | `name` | Yes | Non-empty string stored in the entry's `Account` field. |
 | `address` | Yes | Your real email address for this account (no wildcards). |
-| `recipients` | Yes | Non-empty array of envelope recipient patterns: an exact address (`forward@inbox.example.com`), `*@domain` (`*@example.org`), or `*`. Each recipient pattern may appear only once across all accounts. |
+| `recipients` | Yes | Non-empty array of recipient patterns: an exact address (`forward@inbox.example.com`), `*@domain` (`*@example.org`), or `*`. Each recipient pattern may appear only once across all accounts. |
 
-Account selection uses the SMTP envelope recipient, not message headers, in this order:
+Account selection normally uses the SMTP envelope recipient in this order:
 
 1. Exact address
 2. Address without `+detail`
 3. `*@domain`
 4. `*`
 
-If no account matches, the message is still imported with `Account` set to the recipient address and `Import Warnings` set to `"No account matched the recipient."`
+When the SMTP envelope recipient matches [`forwardingRecipients`](#forwardingrecipients), the Worker first tries to resolve the original address from forwarding headers and falls back to the SMTP envelope recipient if no linked original address matches. If no account matches, the message is still imported with `Account` set to the lowercased SMTP envelope recipient and `Import Warnings` set to `"No account matched the recipient."`
+
+### `forwardingRecipients`
+
+Optional top-level array of literal email addresses (for example, `["inbox@example.com"]`) that receive forwarded mail from another mailbox.
+
+- Matching against the SMTP envelope recipient is a trimmed, case-insensitive exact match only. Wildcards (`*`, `*@domain`) and `+detail` subaddressing are not expanded here.
+- When `forwardingRecipients` is omitted or empty (`[]`), account selection uses only the SMTP envelope recipient, and `FALLBACK_FORWARD_TO` forwards copies on incoming mail as usual (unless `X-Miloa-Inbox-Copy` is already present).
+- For deliveries to a listed forwarding recipient:
+  - The Worker walks headers from outermost to innermost, looking for adjacent pairs where `X-Forwarded-To` is immediately followed by `X-Forwarded-For` (`source destination`, with optional angle brackets). It continues while both `X-Forwarded-To` and the `X-Forwarded-For` destination match the current target (the SMTP envelope recipient on the outermost hop, then the previous hop's `source` on each inner hop) without stripping `+detail`.
+  - Tracing stops at the first missing, non-adjacent, malformed, or mismatched hop (or an orphan `X-Forwarded-For`). Headers inside that break, as well as `To`, `Cc`, and `Received`, are ignored.
+  - The last linked `source` address is looked up in `accounts[].recipients` using the normal four-step order above. If it matches no account (or no valid hop is found), resolution falls back to matching the SMTP envelope recipient in `accounts[].recipients`.
+  - No `FALLBACK_FORWARD_TO` copy is sent.
+- In `accounts[].recipients`, assign accounts for:
+  1. Each original address (for example, `contact@example.com`),
+  2. The forwarding source mailbox (for example, `me@gmail.example`), and
+  3. The forwarding recipient itself (for example, `inbox@example.com`) as a fallback when forwarding headers are absent or unrecognized.
+- **Limitations:** Senders can also write `X-Forwarded-To` and `X-Forwarded-For` headers, so never rely on them for sender authentication or identity verification. Exact header formats and preservation across live mail providers have not been verified. Inspect real raw messages in your environment before relying on forwarding resolution.
 
 ### `rules`
 
@@ -297,7 +320,7 @@ Optional integer `>= 1`. When omitted, original `.eml` files stay in R2 indefini
    pnpm exec wrangler secret put INBOX_CONFIG < config.json
    ```
 
-Changes apply to messages not yet imported.
+Changes to `accounts` and `forwardingRecipients` affect account selection until the ledger identifies a message. Retries and `/reimport` keep the recorded `Account`, `Message ID`, `Thread ID`, and deduplication key. If an invalid `INBOX_CONFIG` causes a fallback copy to be skipped, fixing the configuration later does not re-send that copy.
 
 ### Update the Worker
 
@@ -374,9 +397,67 @@ After updating the Worker, you can re-import messages one at a time while their 
 What re-import updates and preserves:
 
 - Updates the entry body, `Snippet`, `HTML Body`, `Attachments`, `Inline Assets`, `Raw EML`, and `Import Warnings`. Manual edits to those parts can be overwritten.
-- Preserves `Read`, `Starred`, tags, archived state, subject, and `Thread ID`.
+- Preserves `Read`, `Starred`, tags, archived state, subject, `Account`, `Message ID`, `Thread ID`, and the ledger deduplication key (re-importing does not reassign an existing message to another account).
 - Does not restore an entry deleted in miloa.
 - Does not reset R2 retention (`rawRetentionDays` still counts from when the message first finished importing). While a re-import is `queued` or `failed`, the original stays in R2 even past expiration for recovery or `POST /retry`; once it succeeds, the original deadline applies again and an already-expired original becomes eligible for deletion.
+
+### Switch from forwarding to direct delivery
+
+If Cloudflare Email Routing currently forwards your addresses to another mailbox (such as Gmail) that forwards back into this Worker, switch **one address at a time** so you can verify account assignment, threading, deduplication, and loop prevention before moving the next address.
+
+Example delivery path for one address:
+
+- **Before:** `contact@example.com` → Cloudflare → `me@gmail.example` → Gmail → `inbox@example.com` → Worker
+- **After:** `contact@example.com` → Worker → copy (`FALLBACK_FORWARD_TO`) → `me@gmail.example` → `inbox@example.com` → Worker
+
+#### Before switching
+
+1. Verify the fallback destination with Cloudflare (see [Step 5](#5-set-up-fallback-forwarding-and-alerts)). Use an address without `+detail` until you verify how your provider handles it. If a relay strips `+detail`, the forwarding records no longer match. Gmail's behavior here is unverified.
+2. In Gmail, confirm **Keep Gmail's copy in the Inbox** is enabled.
+3. Before setting `FALLBACK_FORWARD_TO`, add the return address to `forwardingRecipients`. Update and upload `packages/worker/config.json` as described in [Change configuration](#change-configuration). Keep the same account names across the switch.
+
+   Every direct address that sends a fallback copy must match `accounts[].recipients`. Without a match, the direct delivery uses the lowercased address as `Account`. The returned copy can land in the forwarding recipient's account and create a second entry.
+
+   ```json
+   {
+     "rawEml": "fallback",
+     "forwardingRecipients": ["inbox@example.com"],
+     "accounts": [
+       { "name": "Contact", "address": "contact@example.com", "recipients": ["contact@example.com"] },
+       { "name": "Mailbox", "address": "me@gmail.example", "recipients": ["me@gmail.example"] },
+       { "name": "Relay", "address": "inbox@example.com", "recipients": ["inbox@example.com"] }
+     ],
+     "rules": []
+   }
+   ```
+
+4. Confirm that mail forwarded to `inbox@example.com` reaches the Worker. If you want copies, set `FALLBACK_FORWARD_TO` to the verified address (`me@gmail.example`).
+5. Check `GET /status`. Confirm that `gate` is `null`, `counts.queued` is `0`, and there are no unresolved `failed` messages.
+6. From an external account, send a test message to `contact@example.com` while the rule still forwards to Gmail. Confirm the entry has `Account` set to `Contact`. Record its `Thread ID`.
+7. Inspect the saved `.eml` in R2. Alternatively, set `"rawEml": "always"` before the test and download `Raw EML` from the entry. Confirm that adjacent `X-Forwarded-To` and `X-Forwarded-For` pairs link `inbox@example.com` → `me@gmail.example` → `contact@example.com`. If the records do not match, stop before changing the rule.
+
+#### Switch and verify one address
+
+1. In Cloudflare **Email Routing > Routing Rules**, edit the existing rule for `contact@example.com`. Change its action to **Send to a Worker**, select `miloa-email-inbox`, and select **Save**. Deleting and recreating the rule can leave a gap in delivery.
+2. From the external account, send a new message to `contact@example.com`. Then send a reply to the earlier forwarded test message, keeping `contact@example.com` as the recipient. Check each delivery separately before sending the next.
+3. Confirm each message creates one entry with `Account` set to `Contact`. The reply must share the earlier message's `Thread ID`.
+4. If fallback forwarding is enabled, check for one copy per message in `me@gmail.example`. In Gmail, select **Show original** and look for `X-Miloa-Inbox-Copy: 1`.
+5. For each copy Gmail forwards back, confirm that `counts.duplicate` in `GET /status` increases by one. Check that no further copies arrive. Inspect the returned `.eml` in R2 for the marker and both forwarding pairs. Duplicate deliveries have no separate entry in miloa.
+
+#### Deduplication limits and recovery
+
+- **How duplicates are detected:** The ledger treats two deliveries as duplicates when `Account`, `Message-ID`, `From` address (case-insensitive), and `Date` (sent timestamp) all match.
+- **Known edge cases:** Depending on the delivery path, a message addressed to multiple recipients may arrive as separate per-address deliveries or combined into a single delivery. If a relay adds a missing `Message-ID` on one path, or alters `Message-ID`, `From`, `Date`, or forwarding headers, the Worker may create two entries instead of deduplicating or assign a different `Account`.
+- **Failed first arrival:** If the first arrival fails after being identified in the ledger, a later arrival of the same message is recorded as `duplicate` and does not create an entry on its own. Recover the failed first message with `POST /retry` (or `POST /retry?id=<id>`).
+
+#### Roll back
+
+If anything looks wrong (unexpected `Account`, missing fallback copy, duplicate entries, repeated forwarding, or delivery errors):
+
+1. If copies keep circulating, disable `FALLBACK_FORWARD_TO` first. From `packages/worker`, run `pnpm exec wrangler secret delete FALLBACK_FORWARD_TO`.
+2. **Edit the same Cloudflare Email Routing rule** back to its previous forwarding destination (for example, `me@gmail.example`) and save. Do not delete the rule.
+3. Send an external test message to confirm forwarding resumes.
+4. Check `GET /status` and run `POST /retry` if any failed first-arrival message needs recovery.
 
 ### Stop using the Worker
 
