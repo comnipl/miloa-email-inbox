@@ -30,7 +30,7 @@ console.log({ cpu: cpus()[0]?.model, ram: totalmem(), kernel: release(), node: p
 async function sample(query: Query) {
   requests = 0;
   const start = performance.now();
-  const badge = query.text ? null : count({ folder: 'unread' });
+  const badge = query.text ? null : count({ unread: true });
   let list: List | undefined;
   let firstMs = 0;
   do {
@@ -48,10 +48,14 @@ async function sample(query: Query) {
   return { rows, requests, firstMs: Math.round(firstMs), ms: Math.round(ms) };
 }
 
+const period = { since: '2025-01-10T00:00:00.000Z', before: '2025-02-01T00:00:00.000Z' };
 const cases: Query[] = [
+  { attachments: true }, { unread: true, starred: true }, period,
+  { ...period, folder: 'all', account: 'work', attachments: true, unread: true, starred: true,
+    text: 'no-such-mail', in: new Set(['recipient', 'subject']) },
   {}, { text: 'weekly' }, { text: 'saffron' }, { text: 'no-such-mail' },
-  { text: 'saffron', in: 'withoutRecipients' }, { text: 'no-such-mail', in: 'withoutRecipients' },
-  { text: 'no-such-mail', in: 'subject' }, { text: 'saffron', in: 'snippet' },
+  { text: 'saffron', in: new Set(['subject', 'sender', 'snippet', 'recipient']) }, { text: 'no-such-mail', in: new Set(['subject', 'sender', 'snippet', 'recipient']) },
+  { text: 'no-such-mail', in: new Set(['subject']) }, { text: 'saffron', in: new Set(['snippet']) },
 ];
 async function measure(query: Query) {
   const warm = await sample(query);
@@ -75,4 +79,4 @@ source.baseFilter = {
 };
 const account = 'work';
 console.log({ account, visible: await count({ account }) });
-await measure({ account, text: 'no-such-mail', in: 'snippet' });
+await measure({ account, text: 'no-such-mail', in: new Set(['snippet']) });

@@ -9,6 +9,14 @@ const tag = await request<Tag>('/workspaces/:ws/tags', {
 });
 const ids = resolveEmailTag(tag);
 
+const link = await request<{ file_id: string; url: string; token: string }>('/workspaces/:ws/files/upload-links', {
+  filename: 'sample.txt', content_type: 'text/plain',
+});
+const upload = await fetch('http://127.0.0.1:18946' + new URL(link.url).pathname, {
+  method: 'PUT', redirect: 'error', headers: { 'x-miloa-transfer-token': link.token }, body: 'Sample',
+});
+if (!upload.ok) throw new Error(`Local upload failed: ${upload.status}`);
+
 function synthetic(i: number) {
   const account = i % 2 ? 'work' : 'home';
   const thread = Math.floor(i / 8);
@@ -19,6 +27,7 @@ function synthetic(i: number) {
     messageId: `mail-${i}@example.test`, receivedAt: new Date(Date.UTC(2025, 0, 1) + i * 60_000).toISOString(),
     fromAddress: `sender${i % 137}@example.test`, fromName: `担当者 ${i % 137}`,
     to: [`${account}@example.test`], cc: i % 3 ? [] : ['team@example.test'],
+    attachments: i % 7 === 0 ? [link.file_id] : [],
     read: i % 3 !== 0, starred: i % 17 === 0, snippet: body,
   }, ids);
   const title = `${i % 5 === 1 ? 'weekly' : 'message'} ${thread}`;

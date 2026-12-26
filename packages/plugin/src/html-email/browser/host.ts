@@ -14,13 +14,27 @@ const deniedFeatures = [
 
 const host = 'https://app.test/';
 const plugin = 'https://frame.test/';
-const app = `<!doctype html><script>
+const app = (init: object) => `<!doctype html><script>
   window.addEventListener('message', ({data, source}) => {
     if (data.type !== 'miloa:frame-ready') return;
     const channel = new MessageChannel();
+    if (window.request) {
+      window.notify = () => channel.port1.postMessage({v:data.protocol_version.major,kind:'event',
+        name:'watch_changed',payload:{watch_id:'mail',entry_ids:null}});
+      channel.port1.onmessage = async ({data: {v,id,method,params}}) => {
+        const response = {v,id,kind:'response'};
+        try {
+          const result = await window.request(method,params);
+          if (method === 'files.read') result.data = new Uint8Array(result.data).buffer;
+          channel.port1.postMessage({...response,ok:true,result});
+        } catch (error) {
+          channel.port1.postMessage({...response,ok:false,error:{code:error.message,message:error.message}});
+        }
+      };
+    }
     source.postMessage({type:'miloa:init',payload:{
       protocol_version:data.protocol_version, plugin_id:'email-inbox', view_id:null, mode:'view',
-      theme:'light', base_filter:null, base_sort:null, granted_permissions:{api:[]}
+      theme:'light', base_filter:null, base_sort:null, granted_permissions:{api:[]}, ...${JSON.stringify(init)}
     }}, '*', [channel.port2]);
   });
 </script><iframe sandbox="allow-scripts" width="760" height="900" src="${plugin}"></iframe>`;
@@ -56,11 +70,11 @@ function frame(path: string, external: boolean) {
   };
 }
 
-export async function openPlugin(page: Page, path: string, external: boolean) {
+export async function openPlugin(page: Page, path: string, external: boolean, init: object = {}) {
   const requests: string[] = [];
   await page.route(/^https?:/, route => {
     const url = route.request().url();
-    if (url === host) return route.fulfill({ contentType: 'text/html', body: app });
+    if (url === host) return route.fulfill({ contentType: 'text/html', body: app(init) });
     if (url === plugin) return route.fulfill(frame(path, external));
     requests.push(url);
     return route.fulfill({ contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=', 'base64') });

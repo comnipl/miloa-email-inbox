@@ -10,6 +10,15 @@ function prepareLinks(root: Element) {
       node.removeAttribute('href');
       continue;
     }
+    if ('url' in link) {
+      const destination = new URL(link.url);
+      node.title = destination.href;
+      const text = node.textContent.trim();
+      const shown = URL.parse(text.includes('://') ? text : 'https://' + text);
+      if (destination.host && shown?.host.includes('.') && shown.host !== destination.host) {
+        node.append(document.createTextNode(' (' + destination.host + ')'));
+      }
+    }
     node.setAttribute('href', '#');
     node.addEventListener('click', event => {
       event.preventDefault();

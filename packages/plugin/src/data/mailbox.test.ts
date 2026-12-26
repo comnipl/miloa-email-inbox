@@ -348,3 +348,42 @@ it('applies opposite queued edits to one message in order, even when the last on
   expect(rows()).toHaveLength(0);
   stop();
 });
+
+it('previews the next matching member only while a filtered update is pending', async () => {
+  const matching = { ...thread, attachments: [ids.tagId], starred: true, snippet: 'needle' };
+  const host = new TestHost([
+    message(1, matching), message(2, { ...matching, attachments: [] }),
+    message(3, { ...matching, snippet: 'other' }), message(4, matching),
+  ]);
+  const box = new Mailbox(host);
+  const view = box.list({ unread: true, starred: true, attachments: true, text: 'needle' });
+  const stop = view.subscribe(vi.fn());
+  const latest = () => view.snapshot().data?.batches[0]?.rows[0]?.latest.id;
+  await vi.waitFor(() => expect(latest()).toBe('4'));
+  const pending = gate();
+  host.beforeWrite = () => pending.wait;
+  const done = box.change({ id: '4' }, { kind: 'read', value: true });
+  await vi.waitFor(() => expect(latest()).toBe('1'));
+  pending.release();
+  await done;
+  stop();
+});
+
+it('holds arrivals out of rows and thread summaries until the user returns to newest', async () => {
+  const host = new TestHost([message(1, thread)]);
+  const view = new Mailbox(host).list({}, true);
+  const stop = view.subscribe(vi.fn());
+  const rows = () => view.snapshot().data?.batches[0]?.rows;
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  const created_at = new Date().toISOString();
+  host.data.push(message(2, thread, { created_at }), message(3, {}, { created_at }));
+  await view.refresh();
+  expect(view.snapshot().data?.arrivals).toEqual(new Set(['2', '3']));
+  expect(rows()).toHaveLength(1);
+  expect(rows()?.[0]?.members).toHaveLength(1);
+  await view.first();
+  expect(view.snapshot().data?.arrivals.size).toBe(0);
+  expect(rows()).toHaveLength(2);
+  expect(rows()?.[1]?.members).toHaveLength(2);
+  stop();
+});

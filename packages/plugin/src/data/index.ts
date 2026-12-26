@@ -11,7 +11,12 @@ export type { Change, Target } from './changes';
 export type { Mail, Problem, Query, Thread } from './search';
 export type { Mailbox };
 
-export function useEmailBinding(client: PluginClient, selectedTagId?: string) {
+export interface Preferences {
+  mode: 'threads' | 'messages';
+  externalImages: boolean;
+}
+
+export function useEmailBinding(client: PluginClient, selectedTagId?: string, preferences?: Preferences) {
   const { config, mode } = useMiloa();
   const { tags, error, loading, refetch } = useTags();
   const [draftError, setDraftError] = useState<unknown>(null);
@@ -27,11 +32,11 @@ export function useEmailBinding(client: PluginClient, selectedTagId?: string) {
     setDraftError(null);
     if (mode !== 'settings' || !binding.draft) return;
     let active = true;
-    client.request('view.set_draft_config', { config: binding.draft }).catch(error => {
+    client.request('view.set_draft_config', { config: { ...binding.draft, ...preferences } }).catch(error => {
       if (active) setDraftError(error);
     });
     return () => { active = false; };
-  }, [binding, client, mode]);
+  }, [binding, client, mode, preferences]);
   const key = JSON.stringify(binding.ids);
   const ids = useMemo(() => key === undefined ? undefined : parseEmailIds(JSON.parse(key)), [key]);
   return { ids, tags, loading, error: binding.error ?? error ?? draftError, refetch };
@@ -51,16 +56,16 @@ export function useMailbox(client: PluginClient, ids: EmailIds) {
 }
 
 export function useMailList(box: Mailbox, query: Query = {}) {
-  const { account, folder, mode, text, in: target } = query;
-  const view = useMemo(() => box.list({ account, folder, mode, text, in: target }),
-    [box, account, folder, mode, text, target]);
+  const { account, folder, mode, text, unread, starred, attachments, since, before, in: target } = query;
+  const view = useMemo(() => box.list({ account, folder, mode, text, unread, starred, attachments, since, before, in: target }, true),
+    [box, account, folder, mode, text, unread, starred, attachments, since, before, target]);
   const { data, ...state } = useSyncExternalStore(view.subscribe, view.snapshot);
   const rows = useMemo(() => data?.batches.flatMap(batch =>
     batch.rows.map(row => ({
-      key: row.key, thread: row.thread, latest: row.latest, ...summarize(row),
+      ...row, ...summarize(row),
     }))) ?? [], [data]);
   return {
-    ...state, rows, problems: data?.batches.flatMap(batch => batch.problems) ?? [],
+    ...state, rows, arrivals: data?.arrivals.size ?? 0, problems: data?.batches.flatMap(batch => batch.problems) ?? [],
     hasMore: data?.cursor != null, hasEarlier: !!data?.hasEarlier,
     loadMore: view.more, refresh: view.refresh, first: view.first,
   };

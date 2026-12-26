@@ -1,4 +1,4 @@
-import type { CountEntries } from '@comnipl/miloa-plugin-contract';
+import type { CountEntries, EntryPage } from '@comnipl/miloa-plugin-contract';
 import { editList, editThread, prepare, visibleList, write, type Change, type Edit, type Target, type Writer } from './changes';
 import { loadList, reloadList, type List } from './list';
 import { criteria, readThread, type Query, type Source, type Thread } from './search';
@@ -145,12 +145,14 @@ export class Mailbox {
     };
   }
 
-  list(query: Query) {
+  list(query: Query, holdArrivals = false) {
+    let holdAfter: string | undefined;
     return new Live<List>(this, (signal, current, mode) => {
       const source = this.source(signal);
-      if (mode === 'more' && current) return loadList(source, query, current);
+      if (holdArrivals && (!current || mode === 'first')) holdAfter = new Date().toISOString();
+      if (mode === 'more' && current) return loadList(source, query, current, holdAfter);
       const depth = mode === 'first' ? 1 : current?.loads ?? 1;
-      return reloadList(source, query, mode === 'extend' ? depth + 1 : depth);
+      return reloadList(source, query, mode === 'extend' ? depth + 1 : depth, holdAfter);
     }, editList, list => visibleList(list, query));
   }
 
@@ -158,8 +160,34 @@ export class Mailbox {
     return new Live(this, signal => readThread(this.source(signal), thread), editThread);
   }
 
+  async accounts(signal: AbortSignal) {
+    const source = this.source(signal);
+    const field_id = source.ids.fields.account;
+    const names = new Set<string>();
+    const base = criteria(source, { folder: 'all' });
+    let cursor: string | null = null;
+    do {
+      const page: EntryPage = await source.search({
+        archived: 'include', limit: 20, ...(cursor ? { cursor } : {}),
+        filter: { kind: 'and', conditions: [
+          base.filter!, { kind: 'is_not_null', field_id },
+          ...Array.from(names, value => ({ kind: 'field', field_id, operator: 'not_eq', value: { type: 'text', value } } as const)),
+        ] },
+      });
+      const size = names.size;
+      for (const entry of page.entries) {
+        const account = entry.field_values[field_id];
+        if (account?.type === 'text') names.add(account.value);
+      }
+      cursor = page.next_cursor;
+      if (!cursor) break;
+      if (names.size !== size) cursor = null;
+    } while (!signal.aborted);
+    return [...names].filter(Boolean);
+  }
+
   unread(account?: string) {
-    return new Live(this, () => this.host.count(criteria(this.host, { folder: 'unread', account })));
+    return new Live(this, () => this.host.count(criteria(this.host, { unread: true, account })));
   }
 
   refresh = () => {
@@ -170,7 +198,11 @@ export class Mailbox {
     for (const view of this.observers) view.preview();
   };
 
-  change = (target: Target, change: Change) => {
+  async resolve(targets: Target[]) {
+    return (await prepare(this.host, targets, { kind: 'delete' })).ids;
+  }
+
+  change = (target: Target | readonly Target[], change: Change) => {
     const edit: Edit = { ids: new Set(), change };
     this.pending.add(edit);
     this.preview();

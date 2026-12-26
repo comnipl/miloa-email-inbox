@@ -7,11 +7,19 @@ export interface Source {
   search: (params: SearchEntries) => Promise<EntryPage>;
 }
 
+export type SearchField = 'subject' | 'sender' | 'recipient' | 'snippet';
+export const defaults: ReadonlySet<SearchField> = new Set(['subject', 'sender', 'snippet']);
+
 export interface Query {
-  folder?: 'inbox' | 'archive' | 'all' | 'unread' | 'starred';
+  folder?: 'inbox' | 'archive' | 'all' | 'starred';
   account?: string;
   text?: string;
-  in?: 'subject' | 'sender' | 'recipient' | 'snippet' | 'withoutRecipients';
+  in?: ReadonlySet<SearchField>;
+  unread?: boolean;
+  starred?: boolean;
+  attachments?: boolean;
+  since?: string;
+  before?: string;
   mode?: 'messages' | 'threads';
 }
 
@@ -53,48 +61,59 @@ function scope({ baseFilter, ids }: Source, conditions: FilterNode[], scan?: Fil
   const tag: FilterNode = { kind: 'has_tag', tag_id: ids.tagId };
   const filters = baseFilter ? [baseFilter, ...conditions] : conditions;
   if (!scan) return { kind: 'and', conditions: [tag, ...filters] };
-  // miloa probes each indexed conjunct on every scan step. Keep the broad Email tag
-  // inside one OR branch so the View and account can still supply indexed candidates.
-  const email: FilterNode = { kind: 'or', conditions: [{ kind: 'and', conditions: [tag, scan] }] };
-  return filters.length ? { kind: 'and', conditions: [...filters, email] } : email;
+  // Every scan step probes each indexed conjunct. Keep mailbox filters inside
+  // the scan, leaving the host's View filter available for indexed candidates.
+  const email: FilterNode = { kind: 'or', conditions: [{ kind: 'and', conditions: [tag, ...conditions, scan] }] };
+  return baseFilter ? { kind: 'and', conditions: [baseFilter, email] } : email;
 }
 
-function matches(ids: EmailIds, value: string, target: Query['in']): FilterNode {
+function matches(ids: EmailIds, value: string, target = defaults): FilterNode {
   const f = ids.fields;
   const recipient = (field_id: string): FilterNode => ({
     kind: 'items', field_id, quantifier: 'any',
     condition: { kind: 'item', operator: 'contains', value: { type: 'text', value } },
   });
-  const fields: Record<Exclude<Query['in'], undefined | 'withoutRecipients'>, FilterNode[]> = {
+  const fields: Record<SearchField, FilterNode[]> = {
     subject: [{ kind: 'title', operator: 'contains', value }],
     sender: [text(f.fromAddress, value, 'contains'), text(f.fromName, value, 'contains')],
     recipient: [recipient(f.to), recipient(f.cc)],
     snippet: [text(f.snippet, value, 'contains')],
   };
-  const conditions = target === 'withoutRecipients'
-    ? [...fields.subject, ...fields.sender, ...fields.snippet]
-    : target ? fields[target] : Object.values(fields).flat();
+  const conditions = [...target].flatMap(field => fields[field]);
   return conditions.length === 1 ? conditions[0]! : { kind: 'or', conditions };
 }
 
 export function criteria(source: Source, query: Query): CountEntries {
-  const { folder, account } = query;
+  const { folder, account, since, before } = query;
   const f = source.ids.fields;
   const conditions: FilterNode[] = [];
   if (account !== undefined) conditions.push(text(f.account, account));
-  if (folder === 'unread' || folder === 'starred') {
-    const starred = folder === 'starred';
-    conditions.push({
-      kind: 'field', field_id: starred ? f.starred : f.read,
-      operator: 'eq', value: { type: 'boolean', value: starred },
-    });
-  }
+  if (query.unread) conditions.push({
+    kind: 'field', field_id: f.read, operator: 'eq', value: { type: 'boolean', value: false },
+  });
+  if (query.starred || folder === 'starred') conditions.push({
+    kind: 'field', field_id: f.starred, operator: 'eq', value: { type: 'boolean', value: true },
+  });
+  if (since) conditions.push({
+    kind: 'field', field_id: f.receivedAt, operator: 'gte', value: { type: 'date_time', value: since },
+  });
+  if (before) conditions.push({
+    kind: 'field', field_id: f.receivedAt, operator: 'lt', value: { type: 'date_time', value: before },
+  });
+  const scan: FilterNode[] = [];
+  // The Worker stores [] for mail without attachments. Any item satisfies an empty conjunction.
+  if (query.attachments) scan.push({
+    kind: 'items', field_id: f.attachments, quantifier: 'any', condition: { kind: 'and', conditions: [] },
+  });
   const needle = query.text?.trim();
-  const match = needle ? matches(source.ids, needle, query.in) : undefined;
-  if (match && query.in === 'subject') conditions.push(match);
+  if (needle) {
+    const match = matches(source.ids, needle, query.in);
+    (match.kind === 'title' ? conditions : scan).push(match);
+  }
   const archived = folder === 'archive' ? 'only'
     : folder === 'all' || folder === 'starred' ? 'include' : 'exclude';
-  return { filter: scope(source, conditions, query.in === 'subject' ? undefined : match), archived };
+  const check: FilterNode | undefined = scan.length > 1 ? { kind: 'and', conditions: scan } : scan[0];
+  return { filter: scope(source, conditions, check), archived };
 }
 
 export function received(ids: EmailIds): SearchEntries['sort'] {

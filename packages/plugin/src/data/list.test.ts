@@ -96,14 +96,14 @@ describe('mail list', () => {
       { kind: 'title', operator: 'contains', value: 'Subject' },
       { kind: 'title', operator: 'eq', value: 'foo title' },
     ] };
-    expect(await titles(host, { text: 'foo', folder: 'all' })).toEqual([
+    expect(await titles(host, { text: 'foo', folder: 'all', in: new Set(['sender', 'subject', 'snippet', 'recipient']) })).toEqual([
       'foo title', 'Subject 5', 'Subject 4', 'Subject 3', 'Subject 2', 'Subject 1',
     ]);
-    expect(await titles(host, { text: 'foo', in: 'withoutRecipients' })).toEqual([
+    expect(await titles(host, { text: 'foo' })).toEqual([
       'Subject 5', 'Subject 2', 'Subject 1',
     ]);
-    expect(await titles(host, { text: 'foo', in: 'recipient' })).toEqual(['Subject 4', 'Subject 3']);
-    expect(await titles(host, { text: 'foo', in: 'sender', folder: 'unread' })).toEqual(['Subject 1']);
+    expect(await titles(host, { text: 'foo', in: new Set(['recipient']) })).toEqual(['Subject 4', 'Subject 3']);
+    expect(await titles(host, { text: 'foo', in: new Set(['sender']), unread: true })).toEqual(['Subject 1']);
     expect(await titles(host, { folder: 'starred' })).toEqual(['foo title', 'Subject 4']);
     expect(await titles(host, { folder: 'archive' })).toEqual(['foo title']);
     expect(await titles(host, { text: 'unsearchable' })).toEqual([]);
@@ -129,4 +129,25 @@ it('reports a malformed message once across a summary and later list pages', asy
   ], 1);
   const list = await loadList(host, {}, await loadList(host, {}));
   expect(list.batches.flatMap(b => b.problems.map(p => p.id))).toEqual(['1']);
+});
+
+it('combines account, mailboxes, flags, nonempty files, [since, before) and any selected text fields', async () => {
+  const base = { starred: true, attachments: [tag.id], cc: ['match'], account: 'work' };
+  const host = new TestHost([
+    message(1, base), message(2, base, { archived_at: 'yesterday' }),
+    message(3, { ...base, cc: [], fromName: 'Match' }),
+    message(4, { ...base, attachments: [] }), message(5, { ...base, attachments: undefined }),
+    message(6, { ...base, account: 'other' }), message(7, { ...base, read: true }),
+    message(8, { ...base, starred: false }), message(9, { ...base, cc: [], snippet: 'match' }),
+    message(10, base),
+  ]);
+  const query: Query = {
+    account: 'work', unread: true, attachments: true, starred: true,
+    since: new Date(2000).toISOString(), before: new Date(10000).toISOString(),
+    text: 'match', in: new Set(['recipient', 'sender']),
+  };
+  expect(await titles(host, query)).toEqual(['Subject 3']);
+  expect(await titles(host, { ...query, folder: 'all' })).toEqual(['Subject 3', 'Subject 2']);
+  expect(await titles(host, { ...query, folder: 'starred', starred: false })).toEqual(['Subject 3', 'Subject 2']);
+  expect(await titles(host, { ...query, in: undefined })).toEqual(['Subject 9', 'Subject 3']);
 });

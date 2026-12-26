@@ -1,7 +1,7 @@
 import type { UpdateEntry } from '@comnipl/miloa-plugin-contract';
 import type { EmailIds } from '@inbox/schema';
 import type { Header, List, Row } from './list';
-import { entries, threadCriteria, type Mail, type Problem, type Query, type Source, type Thread } from './search';
+import { defaults, entries, threadCriteria, type Mail, type Problem, type Query, type Source, type Thread } from './search';
 
 export type Change =
   | { kind: 'read' | 'starred' | 'archived'; value: boolean }
@@ -35,11 +35,14 @@ function patch(ids: EmailIds, change: Change): UpdateEntry | null {
   }
 }
 
-export async function prepare(source: Source, target: Target, change: Change) {
+export async function prepare(source: Source, targets: Target | readonly Target[], change: Change) {
   const update = patch(source.ids, change);
   const ids = new Set<string>();
-  if ('id' in target) ids.add(target.id);
-  else {
+  for (const target of Array.isArray(targets) ? targets : [targets]) {
+    if ('id' in target) {
+      ids.add(target.id);
+      continue;
+    }
     const newestCreatedFirst = { by: 'created_at', order: 'desc' } as const;
     for await (const entry of entries(source, { ...threadCriteria(source, target), sort: newestCreatedFirst })) ids.add(entry.id);
   }
@@ -91,13 +94,25 @@ export function editThread(items: (Mail | Problem)[], { ids, change }: Edit) {
 }
 
 function visible(mail: Header, query: Query) {
-  switch (query.folder) {
-    case 'all': return true;
-    case 'archive': return mail.archived;
-    case 'unread': return !mail.archived && !mail.email.read;
-    case 'starred': return mail.email.starred;
-    default: return !mail.archived;
-  }
+  const { email, archived } = mail;
+  if (query.folder === 'archive' ? !archived : (!query.folder || query.folder === 'inbox') && archived) return false;
+  if (query.unread && email.read) return false;
+  if ((query.folder === 'starred' || query.starred) && !email.starred) return false;
+  if (query.attachments && !email.attachments?.length) return false;
+  if (query.since && email.receivedAt < query.since) return false;
+  if (query.before && email.receivedAt >= query.before) return false;
+  return true;
+}
+
+function matchesText({ email, title }: Header, query: Query) {
+  if (!query.text?.trim()) return true;
+  const fold = (value: string) => value.replace(/[A-Z]/g, letter => letter.toLowerCase());
+  const needle = fold(query.text.trim());
+  const fields = {
+    subject: [title], sender: [email.fromName, email.fromAddress], snippet: [email.snippet],
+    recipient: [...email.to ?? [], ...email.cc ?? []],
+  };
+  return [...query.in ?? defaults].some(key => fields[key].some(value => value && fold(value).includes(needle)));
 }
 
 function editRow(row: Row, { ids, change }: Edit): Row {
@@ -110,8 +125,7 @@ function editRow(row: Row, { ids, change }: Edit): Row {
 function visibleRow(row: Row, query: Query): Row[] {
   const { latest, members } = row;
   if (!visible(latest, query) || !members.some(member => member.id === latest.id)) {
-    if (query.text?.trim()) return [];
-    const remaining = members.filter(member => visible(member, query));
+    const remaining = members.filter(member => visible(member, query) && matchesText(member, query));
     const next = remaining.sort((a, b) => b.email.receivedAt.localeCompare(a.email.receivedAt))[0];
     if (!next) return [];
     return [{ ...row, latest: next }];
