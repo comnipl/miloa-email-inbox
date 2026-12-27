@@ -4,13 +4,11 @@ import {
   type Mail, type Problem, type Query, type Source, type Thread,
 } from './search';
 
-export type Header = Omit<Mail, 'body'> & { body?: string };
-
 export interface Row {
   key: string;
   thread?: Thread;
-  latest: Header;
-  members: Header[];
+  latest: Mail;
+  members: Mail[];
 }
 
 export function summarize(row: Row) {
@@ -22,12 +20,12 @@ export function summarize(row: Row) {
   };
 }
 
-function participants({ email }: Header) {
+function participants({ email }: Mail) {
   const sender = email.fromAddress || email.fromName;
   return [...(sender ? [sender] : []), ...(email.to ?? []), ...(email.cc ?? [])];
 }
 
-function header({ id, tags, archived, email }: Mail): Header {
+function header({ id, tags, archived, email }: Mail): Mail {
   const { read, starred, receivedAt, subject, fromName, fromAddress, to, cc, account, threadId, snippet, attachments } = email;
   return {
     id, tags, archived,
@@ -54,7 +52,7 @@ export interface List {
 }
 
 async function complete(source: Source, rows: Row[], problems: Map<string, Problem>, holdAfter?: string) {
-  const grouped = new Map<string, Map<string, Header>>();
+  const grouped = new Map<string, Map<string, Mail>>();
   const ids = new Set<string>();
   for (const row of rows) {
     if (!row.thread) continue;

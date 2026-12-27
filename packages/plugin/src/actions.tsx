@@ -1,13 +1,12 @@
 import { PluginRpcError, type PluginClient } from '@comnipl/miloa-plugin-sdk';
 import type { Tag } from '@comnipl/miloa-plugin-contract';
 import { useEffect, useRef, useState } from 'react';
-import type { Change, Mailbox, Target, useMailList } from './data';
-import type { Header } from './data/list';
+import type { Change, Mail, Mailbox, Target, useMailList } from './data';
 import { Icon, Label, Menu, subjectLabel, Tool } from './ui';
 
 export type Row = ReturnType<typeof useMailList>['rows'][number];
 export type Selection = Pick<Row, 'thread' | 'latest' | 'members'>;
-export const single = (mail: Header): Selection => ({ latest: mail, members: [mail] });
+export const single = (mail: Mail): Selection => ({ latest: mail, members: [mail] });
 interface Notice { title: string; reason?: string; undo?: () => void }
 interface Deletion { title: string; message: string; targets: Target[] }
 

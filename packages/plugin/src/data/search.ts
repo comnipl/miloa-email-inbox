@@ -36,7 +36,6 @@ export interface Problem {
 
 export interface Mail {
   id: string;
-  body: string;
   tags: readonly string[];
   archived: boolean;
   email: Email;
@@ -46,7 +45,7 @@ export function decode(entry: Entry, ids: EmailIds): Mail | Problem {
   const { id } = entry;
   try {
     const email = decodeEmail(entry.field_values, ids);
-    return { id, body: entry.body, tags: entry.tag_ids, archived: entry.archived_at != null, email };
+    return { id, tags: entry.tag_ids, archived: entry.archived_at != null, email };
   } catch (error) {
     const subject = entry.field_values[ids.fields.subject];
     return { id, subject: subject?.type === 'text' ? subject.value : undefined, error };

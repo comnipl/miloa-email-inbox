@@ -6,7 +6,8 @@ import { ids, message, tag, TestHost } from '../../data/testHost';
 import { openPlugin } from './host';
 import manifest from '../../../manifest.json' with { type: 'json' };
 
-async function inbox(t: TestContext, host: TestHost, engine: BrowserType = chromium, config?: object) {
+async function inbox(t: TestContext, host: TestHost, engine: BrowserType = chromium, config?: object,
+  { text = 'See https://example.test/my-order?id=1.', failText = false, permissions = manifest.permissions } = {}) {
   const browser = await engine.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -14,6 +15,7 @@ async function inbox(t: TestContext, host: TestHost, engine: BrowserType = chrom
   let opened!: (url: string) => void;
   const link = new Promise<string>(resolve => { opened = resolve; });
   const html = Array.from(new TextEncoder().encode('<p>Readable now</p><img src="https://images.test/pixel">'));
+  const plain = Array.from(new TextEncoder().encode(text));
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   await page.exposeFunction('request', async (method: string, params: SearchEntries & CountEntries & {
@@ -28,17 +30,25 @@ async function inbox(t: TestContext, host: TestHost, engine: BrowserType = chrom
       case 'entries.search': return host.search(params);
       case 'entries.update': await host.update(params.id, params.update); return null;
       case 'files.get': return { files: Object.fromEntries(params.file_ids.map(id =>
-        [id, { filename: 'message.html', status: 'ready', size: html.length, content_type: 'text/html' }])) };
-      case 'files.read':
+        [id, id === ids.fields.textBody
+          ? { filename: 'body.txt', status: 'ready', size: plain.length, content_type: 'text/plain' }
+          : { filename: 'message.html', status: 'ready', size: html.length, content_type: 'text/html' }])) };
+      case 'files.read': {
         reads.push(params.file_id);
         if (params.file_id === ids.fields.rawEml) throw new Error('api_error');
+        const isText = params.file_id === ids.fields.textBody;
+        if (isText && failText) {
+          failText = false;
+          throw new Error('api_error');
+        }
         await gate;
-        return { data: html };
+        return { data: isText ? plain : html };
+      }
       default: return null;
     }
   });
   const { outer, requests } = await openPlugin(page, 'dist/email-inbox.miloaplugin', true,
-    { granted_permissions: manifest.permissions, config });
+    { granted_permissions: permissions, config });
   return { outer, requests, page, reads, release, link };
 }
 
@@ -75,7 +85,7 @@ await test('only opened HTML is rendered and only readable messages are marked r
   const host = new TestHost([
     message(1, { threadId, htmlBody: ids.fields.to }),
     message(2, { threadId, to: ['reader@example.test'], htmlBody: ids.fields.cc }),
-    message(3, { htmlBody: ids.fields.rawEml }, { body: 'See https://example\\.test/my\\-order?id\\=1\\.' }),
+    message(3, { htmlBody: ids.fields.rawEml, textBody: ids.fields.textBody }),
   ]);
   const { outer, requests, page, reads, release, link } = await inbox(t, host);
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -120,6 +130,36 @@ await test('only opened HTML is rendered and only readable messages are marked r
   await outer.locator('.folder small').getByText('2').waitFor();
   assert.deepEqual(host.writes, ['2', '3']);
 });
+
+await test('plain text stays unread through failure and retry until the file is readable', async t => {
+  const host = new TestHost([message(1, { textBody: ids.fields.textBody }, { body: 'Personal notes' })]);
+  const text = '日\\* ::file[name]\n:entry{#id}';
+  const { outer, reads, release } = await inbox(t, host, chromium, undefined, { text, failText: true });
+  await outer.getByText('Subject 1').click();
+  await outer.getByText('Couldn’t load plain text').waitFor();
+  assert.deepEqual(host.writes, []);
+  await outer.getByText('Try again').click();
+  await outer.getByText('Loading email').waitFor();
+  assert.deepEqual(host.writes, []);
+  release();
+  assert.equal(await outer.locator('.plain').textContent(), text);
+  await outer.locator('.row:not(.unread) .summary').waitFor();
+  assert.deepEqual(reads, [ids.fields.textBody, ids.fields.textBody]);
+  assert.deepEqual(host.writes, ['1']);
+});
+
+for (const denied of [true, false]) {
+  await test(denied ? 'no file permission' : 'no text file', async t => {
+    const host = new TestHost([message(1, denied ? { textBody: ids.fields.textBody } : {}, { body: 'Personal notes' })]);
+    const permissions = { ...manifest.permissions, api: manifest.permissions.api.filter(p => !denied || p !== 'files:read') };
+    const { outer, reads } = await inbox(t, host, chromium, undefined, { permissions });
+    await outer.getByText('Subject 1').click();
+    await outer.getByText(denied ? 'File read permission required' : 'No plain text available').waitFor();
+    assert.equal(await outer.getByText('Personal notes').count(), 0);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(host.writes, []);
+  });
+}
 
 await test('keyboard actions follow the open row after selection and keep its position after archive', async t => {
   const host = new TestHost(Array.from({ length: 8 }, (_, i) => message(i + 1, { read: true })));
@@ -263,14 +303,15 @@ await test('exiting bulk mode keeps the scroll position and a removed tail stays
 
 await test('account tabs retain mailbox states and plain links end at sentence boundaries', async t => {
   const host = new TestHost([
-    message(1, { read: true }, {
-      body: '(https://example.test/a) https://example.test/b。続き https://example.test/w_(x) ' +
-        '「https://example.test/c」 【https://example.test/d】 [https://example.test/q[x]] ' +
-        '(see https://example.test/e.) [https://example.test/f.] ［https://example.test/g］',
-    }),
+    message(1, { read: true, textBody: ids.fields.textBody }),
     message(2, { account: 'work' }, { archived_at: 'archived' }),
   ]);
-  const { outer } = await inbox(t, host);
+  const { outer, release } = await inbox(t, host, chromium, undefined, {
+    text: '(https://example.test/a) https://example.test/b。続き https://example.test/w_(x) ' +
+      '「https://example.test/c」 【https://example.test/d】 [https://example.test/q[x]] ' +
+      '(see https://example.test/e.) [https://example.test/f.] ［https://example.test/g］',
+  });
+  release();
   await outer.getByText('Subject 1').click();
   await outer.locator('.plain').waitFor();
   assert.deepEqual(await outer.locator('.plain .link').allTextContents(),
