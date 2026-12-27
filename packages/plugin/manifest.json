@@ -3,7 +3,7 @@
   "id": "email-inbox",
   "name": "Email Inbox",
   "version": "0.1.0",
-  "view": { "name": "Email Inbox", "has_settings": true },
+  "view": { "name": "Email Inbox", "icon": "mail", "has_settings": true },
   "permissions": {
     "api": ["entries:read", "entries:write", "tags:read", "files:read", "ui:navigate", "ui:download", "ui:open_url"],
     "external_images": ["*"]
