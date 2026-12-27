@@ -67,7 +67,7 @@ test('extracts readable text from HTML when plain is effectively empty', async (
       'Content-Type: text/html\r\n\r\n' + content),
     file('comment'), file('first'), file('second'), file('style'))));
   expect(mail.html).toBe(content);
-  expect(mail.body).toBe('A & B\nC\n\\> quoted');
+  expect(mail.body).toBe('A & B\nC\n> quoted');
   expect(mail.snippet).toBe('A & B C');
   expect(mail.inlineAssets.map(part => part.contentId)).toEqual(['first', 'second', 'style']);
   expect(mail.attachments.map(part => part.filename)).toEqual(['comment']);
@@ -126,23 +126,20 @@ test('keeps the generated ID when a delivery header pushes the message over 8 Mi
   expect(retry.messageId).toBe(first.messageId);
 });
 
-test('keeps quotes and signatures in escaped Markdown, excludes both from the snippet', async () => {
+test('keeps quotes and signatures in plain text, excludes both from the snippet', async () => {
   const input = [
     'Subject: example', '', '# *Title*', '> old', 'Reply', '-- ', 'signature',
     '::file[name]{#id}', ':entry{#id}', '[link](url)', '$math$',
   ].join('\r\n');
   const mail = await parseMail(bytes(input));
-  expect(mail.body).toBe([
-    '\\# \\*Title\\*', '\\> old', 'Reply', '\\-\\- ', 'signature',
-    '::\u200bfile\\[name\\]\\{\\#id\\}', ':\u200bentry\\{\\#id\\}', '\\[link\\]\\(url\\)', '\\$math\\$',
-  ].join('\n'));
+  expect(mail.body).toBe(input.split('\r\n').slice(2).join('\n'));
   expect(mail.snippet).toBe('# *Title* Reply');
 });
 
-test('limits UTF-8 after escaping and only marks omitted content', async () => {
+test('limits UTF-8 plain text and only marks omitted content', async () => {
   const header = 'Subject: test\n\n';
-  const exact = (await parseMail(bytes(header + '*'.repeat(32768)))).body;
-  expect(exact).toBe('\\*'.repeat(32768));
+  const exact = (await parseMail(bytes(header + '*'.repeat(65536)))).body;
+  expect(exact).toBe('*'.repeat(65536));
   const mail = await parseMail(bytes(header + '日'.repeat(30000)));
   expect(mail.snippet).toBe('日'.repeat(341));
   expect(encoder.encode(mail.body).length).toBeLessThanOrEqual(65536);
@@ -153,11 +150,11 @@ test('retains HTML and attachments before referenced images, counting the origin
   const files = Array.from({ length: 260 }, (_, i) => file(String(i)));
   const mail = await parseMail(bytes(multipart('mixed', 'outer', related, ...files)));
   expect(mail.html).toBe(html);
-  expect(mail.attachments).toHaveLength(254);
-  expect(mail.attachments.at(-1)?.filename).toBe('251');
+  expect(mail.attachments).toHaveLength(253);
+  expect(mail.attachments.at(-1)?.filename).toBe('250');
   expect(mail.inlineAssets).toEqual([]);
   expect(mail.needsRawEml).toBe(true);
-  expect(mail.warnings).toEqual(['File limit of 256 reached. Omitted 9.']);
+  expect(mail.warnings).toEqual(['File limit of 256 reached. Omitted 10.']);
 });
 
 test('allows 256 files when no original was requested', async () => {
@@ -263,9 +260,9 @@ test('cleans NUL in IDs before storage and thread matching', async () => {
   expect(mail.inlineAssets[0]?.contentId).toBe('i�j');
 });
 
-test('truncation never splits a Markdown escape', async () => {
-  const mail = await parseMail(bytes('Subject: truncate\n\n' + '*'.repeat(32769)));
-  expect(mail.body).toBe('\\*'.repeat(32755) + '\n\n… (Message truncated)');
+test('replaces NUL without quoting punctuation or neutralizing directives', async () => {
+  const mail = await parseMail(bytes('Subject: test\n\nA\0B\\* ::file[x] :entry{#id}'));
+  expect(mail.body).toBe('A�B\\* ::file[x] :entry{#id}');
 });
 
 test('reads body and inline images when HTML omits head and body delimiters', async () => {

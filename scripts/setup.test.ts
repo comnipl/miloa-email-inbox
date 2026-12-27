@@ -18,7 +18,7 @@ test('creates once and prints stable IDs on the second run', async () => {
     if (init.method === 'GET') return Response.json(tags);
     const body = JSON.parse(String(init.body));
     expect(body.name).toBe('Email');
-    expect(body.fields).toHaveLength(21);
+    expect(body.fields).toHaveLength(22);
     expect(body.fields[1]).toMatchObject({ name: 'Subject', order: 1, configuration: { kind: 'text' } });
     expect(body.fields[2]).toMatchObject({ name: 'From Address', order: 2 });
     expect(body.derives).toEqual({ title_derive: [{ t: 'field', path: [body.fields[1].field_id] }] });
@@ -31,7 +31,7 @@ test('creates once and prints stable IDs on the second run', async () => {
   const ids = await setupTag(options);
   expect(ids.tagId).toBe(tag.id);
   const all = [...Object.values(ids.fields), ...Object.values(ids.inlineAssets), ...Object.values(ids.direction)];
-  expect(new Set(all).size).toBe(25);
+  expect(new Set(all).size).toBe(26);
   for (const id of all) expect(id).toMatch(/^[0-7][0-9a-hjkmnp-tv-z]{25}$/);
   expect(await setupTag(options)).toEqual(ids);
   expect(methods).toEqual(['GET', 'POST', 'GET']);
@@ -52,7 +52,7 @@ test('appends missing fields, retaining revisions, custom fields and nested IDs'
     expect(init.method).toBe('PATCH');
     const { expected_revision, fields } = JSON.parse(init.body);
     expect(expected_revision).toBe('r1');
-    expect(fields).toHaveLength(22);
+    expect(fields).toHaveLength(23);
     expect(fields[1]).toEqual(custom);
     expect(fields[2].order).toBe(81);
     expect(fields[0].configuration.element.fields[0]).toEqual(nested);
@@ -116,6 +116,27 @@ test.each([{}, { title_derive: [{ t: 'text', v: 'Custom title' }] }])(
     expect(await setupTag(options)).toEqual(result);
     expect(methods).toEqual(['GET', 'PATCH', 'GET']);
   });
+
+test('adds only Text Body to a 21-field tag and accepts the new IDs on subsequent runs', async () => {
+  const { current, ids } = mappedTag();
+  const previous = current.fields.filter(field => field.name !== 'Text Body');
+  expect(() => parseEmailIds({ ...ids, fields: { ...ids.fields, textBody: undefined } })).toThrow();
+  let stored = { ...current, fields: previous };
+  const methods: string[] = [];
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    methods.push(init.method!);
+    if (init.method === 'GET') return Response.json([stored]);
+    stored = { ...stored, fields: JSON.parse(String(init.body)).fields };
+    return Response.json(stored);
+  });
+  const updated = await setupTag(options);
+  expect(stored.fields).toEqual([...previous, expect.objectContaining({
+    field_id: updated.fields.textBody, name: 'Text Body', is_required: false, configuration: { kind: 'file', extensions: [] },
+  })]);
+  expect(await setupTag(options)).toEqual(updated);
+  expect(await setupTag({ ...options, savedIds: parseEmailIds(updated) })).toEqual(updated);
+  expect(methods).toEqual(['GET', 'PATCH', 'GET', 'GET']);
+});
 
 test('uses saved IDs after tag, field, variant and inline asset renames without a write', async () => {
   const { current, ids } = mappedTag();

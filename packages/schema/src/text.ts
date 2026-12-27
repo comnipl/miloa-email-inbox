@@ -19,11 +19,3 @@ export function truncateUtf8(text: string, limit: number): string {
 export function cleanMailText(text: string): string {
   return text.replaceAll('\0', '\uFFFD');
 }
-
-export function neutralizeDirectives(text: string): string {
-  return text.replace(/::(?=(?:image|pdf|audio|video|file)\[)|:(?=entry(?:\[|\{))/g, '$&\u200b');
-}
-
-export function prepareEmailBody(body: string): string {
-  return truncateUtf8(neutralizeDirectives(cleanMailText(body)), BODY_BYTES);
-}

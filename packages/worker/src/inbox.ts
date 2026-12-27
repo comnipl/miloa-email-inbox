@@ -169,7 +169,6 @@ export class Inbox extends DurableObject<Env> {
       else incomplete = true;
     }
     let rawEml = incomplete ? await upload(entry.original) : undefined;
-    if (current && entryId) await api.replaceBody(entryId, current.revision, entry.body);
     let tagError: string | undefined;
     for (;;) {
       const payload = entry.create(files, rawEml, tagError);

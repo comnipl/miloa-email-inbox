@@ -20,6 +20,7 @@ export type Call = 'get' | 'schema' | 'link' | 'put' | 'create' | 'search' | 'ar
 export class Fake {
   tag: Pick<Tag, 'id' | 'kind' | 'fields'> | undefined = emailTag;
   entries: Entry[] = [];
+  private nextFile = 100;
   files = new Map<string, { filename: string; content_type: string; data?: string; bytes?: Uint8Array }>();
   calls: Call[] = [];
   searches: Search[] = [];
@@ -39,7 +40,7 @@ export class Fake {
 
   private missing(values: FieldValues) {
     const mail = decodeEmail(values, ids);
-    const files = [mail.htmlBody, mail.rawEml, ...mail.attachments ?? [], ...mail.inlineAssets?.map(a => a.file) ?? []];
+    const files = [mail.textBody, mail.htmlBody, mail.rawEml, ...mail.attachments ?? [], ...mail.inlineAssets?.map(a => a.file) ?? []];
     const file_id = files.find(file => file && this.files.get(file)?.data === undefined);
     if (file_id) return Response.json({ error: 'entry_rejected', problem: { code: 'file_missing', file_id } }, { status: 400 });
   }
@@ -70,7 +71,7 @@ export class Fake {
       }
       if (call === 'schema') return this.tag ? Response.json(this.tag) : new Response(null, { status: 404 });
       if (call === 'link') {
-        const file_id = id(100 + this.files.size);
+        const file_id = id(this.nextFile++);
         this.files.set(file_id, await request.json());
         return Response.json({ file_id, url: 'https://files.test/' + file_id, token: 'transfer', max_size: this.maxSize });
       }

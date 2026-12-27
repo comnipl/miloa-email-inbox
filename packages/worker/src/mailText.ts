@@ -1,4 +1,4 @@
-import { BODY_BYTES, cleanMailText, neutralizeDirectives, SNIPPET_BYTES, truncateUtf8 } from '@inbox/schema';
+import { BODY_BYTES, cleanMailText, SNIPPET_BYTES, truncateUtf8 } from '@inbox/schema';
 import { Parser } from 'htmlparser2';
 
 const OMITTED = '\n\n… (Message truncated)';
@@ -76,15 +76,10 @@ function extractHtml(html: string, cids: Set<string>): string {
   return omittedText ? text : text.trimEnd();
 }
 
-function markdown(text: string): string {
-  const safe = neutralizeDirectives(cleanMailText(text.slice(0, BODY_BYTES + 1)))
-    .replace(/[\\`*_{}[\]()<>#+.!|~$=-]/g, '\\$&');
-  if (truncateUtf8(safe, BODY_BYTES) === safe) return safe;
-  let prefix = truncateUtf8(safe, BODY_BYTES - new TextEncoder().encode(OMITTED).length);
-  let end = prefix.length;
-  while (end && prefix[end - 1] === '\\') end--;
-  if ((prefix.length - end) % 2) prefix = prefix.slice(0, -1);
-  return prefix + OMITTED;
+function plainBody(text: string): string {
+  const body = cleanMailText(text.slice(0, BODY_BYTES + 1));
+  if (truncateUtf8(body, BODY_BYTES) === body) return body;
+  return truncateUtf8(body, BODY_BYTES - new TextEncoder().encode(OMITTED).length) + OMITTED;
 }
 
 function excerpt(text: string): string {
@@ -105,5 +100,5 @@ export function mailText(plain = '', html = '') {
   const cids = new Set<string>();
   const extracted = html ? extractHtml(html, cids) : '';
   const text = /[^\s\u200b\u200c\u200d]/u.test(plain) ? plain.trim() : extracted;
-  return { body: markdown(text), snippet: excerpt(text), cids };
+  return { body: plainBody(text), snippet: excerpt(text), cids };
 }

@@ -127,8 +127,11 @@ test.each(['create', 'reimport'])('a crash before or after each external call pr
     expect(restarted).toBe(n !== undefined);
     expect((await status()).counts.done).toBe(1);
     expect(fake.entries).toHaveLength(1);
-    expect(fake.entries[0]).toMatchObject({ archived: true, body: mail.body });
-    expect([...fake.files.values()].filter(file => file.data !== undefined)).toHaveLength(4);
+    expect(fake.entries[0]).toMatchObject({ archived: true, body: '' });
+    expect([...fake.files.values()].filter(file => file.data !== undefined)).toHaveLength(5);
+    expect(fake.files.get(email().textBody!)).toMatchObject({
+      filename: 'body.txt', content_type: 'text/plain; charset=utf-8', data: mail.body,
+    });
     const result = email();
     expect(result.inlineAssets?.[0]?.contentId).toBe('cid');
     expect([result.htmlBody, result.attachments?.[0], result.inlineAssets?.[0]?.file, result.rawEml]
@@ -139,7 +142,7 @@ test.each(['create', 'reimport'])('a crash before or after each external call pr
   const trace = await scenario();
   expect(new Set(trace)).toEqual(new Set(mode === 'create'
     ? ['schema', 'get', 'link', 'put', 'create', 'search', 'archive']
-    : ['schema', 'read', 'get', 'link', 'put', 'body', 'fields']));
+    : ['schema', 'read', 'get', 'link', 'put', 'fields']));
   for (const [index, call] of trace.entries()) {
     for (const side of ['before', 'after'] as const) {
       try {
@@ -222,7 +225,7 @@ test('searches before replacing a failed create', async () => {
   failOnce('create', 502);
   await deliver(mail, 'original');
   await run(60_000);
-  expect(fake.calls.filter(call => call !== 'schema')).toEqual(['create', 'search', 'create']);
+  expect(fake.calls.filter(call => call !== 'schema')).toEqual(['link', 'put', 'create', 'search', 'create']);
   expect(fake.entries).toHaveLength(1);
 });
 
@@ -308,8 +311,24 @@ test.each([400, 413, 'max_size'])('upload refusal %s preserves the original with
   expect(email().rawEml).toBeDefined();
 });
 
+test('no text produces neither an empty file nor an entry body', async () => {
+  await deliver({ ...mail, body: '' }, 'empty');
+  expect(fake.entries[0]?.body).toBe('');
+  expect(email().textBody).toBeUndefined();
+  expect(fake.files.size).toBe(0);
+});
+
+test('oversized text keeps the other parts and original and reports the omission', async () => {
+  fake.maxSize = 30;
+  await deliver({ ...rich, body: 'x'.repeat(31) }, 'large');
+  expect(email().textBody).toBeUndefined();
+  expect(email().htmlBody).toBeDefined();
+  expect(email().rawEml).toBeDefined();
+  expect(email().importWarnings).toContain('Files were omitted');
+});
+
 test('an original over the upload limit is reported', async () => {
-  fake.maxSize = 10;
+  fake.maxSize = 15;
   await deliver({ ...mail, needsRawEml: true }, 'first');
   expect(email().rawEml).toBeUndefined();
   expect(email().importWarnings).toBe('The original was omitted by the upload size limit.');
@@ -319,7 +338,7 @@ test.each(['file_missing', 'file_not_ready'])('%s invalidates the corresponding 
   failOnce('create', 400, { error: 'entry_rejected', problem: { code, file_id: id(100) } });
   await deliver(rich, 'first');
   await run(30_000);
-  expect(email().htmlBody).toBe(id(103));
+  expect(email().htmlBody).toBe(id(104));
   expect(email().attachments).toEqual([id(101)]);
   expect(email().inlineAssets?.[0]?.file).toBe(id(102));
 });
@@ -519,13 +538,13 @@ test('keeps field values and the title within the entry limits', async () => {
   expect(email().rawEml).toBeDefined();
 });
 
-test.each([[undefined, 256], ['x'.repeat(5000), 255]])(
+test.each([[undefined, 255], ['x'.repeat(5000), 254]])(
   'a full set of files gives up one slot only when the original must be kept (%#)', { timeout: 20_000 },
   async (fromName, kept) => {
-    await deliver({ ...mail, fromName, attachments: Array.from({ length: 256 }, (_, n) => part('report' + n)) }, 'full');
+    await deliver({ ...mail, fromName, attachments: Array.from({ length: 255 }, (_, n) => part('report' + n)) }, 'full');
     expect(email().attachments).toHaveLength(kept);
-    expect(email().rawEml !== undefined).toBe(kept === 255);
-    expect(email().importWarnings?.includes('make room') ?? false).toBe(kept === 255);
+    expect(email().rawEml !== undefined).toBe(kept === 254);
+    expect(email().importWarnings?.includes('make room') ?? false).toBe(kept === 254);
   });
 
 test('identical files share a slot while equal bytes with different metadata stay separate', async () => {
@@ -897,7 +916,7 @@ test('reuses uploads by content if parsing changes their order on retry', async 
   vi.mocked(parseMail).mockResolvedValue({ ...mail, attachments: [b, a] });
   await run(60_000);
   expect(email().attachments).toEqual([id(101), id(100)]);
-  expect(fake.files.size).toBe(2);
+  expect(fake.files.size).toBe(3);
 });
 
 test('consecutive overloads without Retry-After back off across different messages', async () => {
@@ -939,7 +958,8 @@ test('imports a large message and sends each decoded file intact', async () => {
   await run();
   const result = email();
   expect(result.account).toBe('Contact');
-  expect(fake.entries[0]?.body).toBe('Hello');
+  expect(fake.entries[0]?.body).toBe('');
+  expect(fake.files.get(email().textBody!)?.data).toBe('Hello');
   expect(result.snippet).toBe('Hello');
   expect(result.importWarnings).toBeUndefined();
   expect(result.rawEml).toBeUndefined();
@@ -959,7 +979,8 @@ test('a large file over max_size leaves the body and other attachments readable'
   vi.mocked(parseMail).mockImplementation(parseReal);
   await receive('large', undefined, largeMessage());
   await run();
-  expect(fake.entries[0]?.body).toBe('Hello');
+  expect(fake.entries[0]?.body).toBe('');
+  expect(fake.files.get(email().textBody!)?.data).toBe('Hello');
   expect(email().attachments?.map(file => fake.files.get(file)?.filename)).toEqual(['note.txt', 'message.eml']);
   expect(email().importWarnings).toContain('Files were omitted');
   expect(email().importWarnings).toContain('The original was omitted');
@@ -969,7 +990,7 @@ const reimport = (query: string, token = 'admin') => worker.fetch(new Request('h
   method: 'POST', headers: { Authorization: 'Bearer ' + token },
 }), { ...settings, ADMIN_TOKEN: 'admin' });
 
-test('updates a headers-only import by entry ID, preserving edits and the original through a revision conflict', async () => {
+test('updates a headers-only import by entry ID, preserving notes, edits and the original', async () => {
   fake.maxSize = 25 * 1024 * 1024;
   vi.mocked(parseMail).mockImplementationOnce(raw => parseReal(raw, { headersOnly: true })).mockImplementation(parseReal);
   await receive('large', undefined, largeMessage());
@@ -990,24 +1011,24 @@ test('updates a headers-only import by entry ID, preserving edits and the origin
   expect((await reimport('?entry_id=x')).status).toBe(400);
   expect(await (await reimport(query)).json()).toEqual({ queued: 1 });
   expect(await (await reimport(query)).json()).toEqual({ queued: 0 });
-  failOnce('body', 409, { error: 'entry_changed' });
+  entry.body = 'My notes';
   await run();
-  expect((await status()).messages[0]?.stage).toBe('reimport');
-  await run(30_000);
+  expect(fake.calls).not.toContain('body');
+  expect(fake.files.get(email().textBody!)?.data).toBe('Hello');
   expect(fake.entries).toHaveLength(1);
-  expect(entry).toMatchObject({ archived: true, title: 'Edited', tag_ids: [ids.tagId, id(81)], body: 'Hello' });
+  expect(entry).toMatchObject({ archived: true, title: 'Edited', tag_ids: [ids.tagId, id(81)], body: 'My notes' });
   expect(email()).toMatchObject({ subject: 'Edited subject', read: true, starred: true, rawEml: previous.rawEml,
     messageId: previous.messageId, threadId: previous.threadId, snippet: 'Hello' });
   expect(email().importWarnings).toBeUndefined();
   expect(email().attachments).toHaveLength(3);
-  expect(fake.calls.filter(call => call === 'put')).toHaveLength(6);
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(7);
   expect(await stub().reimport(entry.id)).toBe(1);
   await run();
-  expect(fake.calls.filter(call => call === 'put')).toHaveLength(6);
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(7);
   expect(fake.entries).toHaveLength(1);
 });
 
-test.each(['read', 'body', 'fields'])('deletion before %s during reimport never creates a replacement', async stage => {
+test.each(['read', 'fields'])('deletion before %s during reimport never creates a replacement', async stage => {
   await deliver(mail, 'original');
   const entry = fake.entries[0]!;
   expect(await stub().reimport(entry.id)).toBe(1);
@@ -1052,7 +1073,7 @@ test('a waiting delivery gets a turn between batches without resending earlier f
   expect(email().messageId).toBe('next');
   await run(1);
   expect(email(1).attachments).toHaveLength(40);
-  expect(fake.calls.filter(call => call === 'put')).toHaveLength(40);
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(42);
 });
 
 test.each(['throw', 'invalid', 'repeated stop'])('a failed reparse (%s) leaves the original entry intact', async mode => {
@@ -1069,7 +1090,7 @@ test.each(['throw', 'invalid', 'repeated stop'])('a failed reparse (%s) leaves t
   expect(await status()).toMatchObject({ gate: null, counts: { failed: 1 } });
 });
 
-test.each([['read', 403], ['body', 403], ['fields', 403], ['body', 409]] as const)(
+test.each([['read', 403], ['fields', 403], ['fields', 409]] as const)(
   'a permanent reimport refusal during %s (%i) does not pause delivery', async (stage, code) => {
     await deliver(mail, 'original');
     expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
@@ -1079,6 +1100,19 @@ test.each([['read', 403], ['body', 403], ['fields', 403], ['body', 409]] as cons
     await deliver({ ...mail, messageId: 'next' }, 'next');
     expect(email(1).messageId).toBe('next');
   });
+
+test('reimport replaces a missing text file without resending the other parts', async () => {
+  await deliver(rich, 'original');
+  const previous = email();
+  fake.files.delete(previous.textBody!);
+  fake.calls.length = 0;
+  expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
+  await run();
+  expect(email().textBody).not.toBe(previous.textBody);
+  expect(fake.files.get(email().textBody!)?.data).toBe(mail.body);
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(1);
+  expect(email().htmlBody).toBe(previous.htmlBody);
+});
 
 test('reimport refreshes parsing warnings and retains rule failures', async () => {
   const warnings = ['Tags omitted (forbidden): ' + id(80), 'Archive failed: forbidden'];
@@ -1099,7 +1133,7 @@ test('repairs multiple lost PUTs in one alarm after connectivity returns', async
   await run(3_600_000);
   expect((await status()).counts.done).toBe(1);
   expect(email().attachments?.map(file => fake.files.get(file)?.data)).toEqual(Array.from({ length: 8 }, (_, i) => 'f' + i));
-  expect([...fake.files.values()].filter(file => file.data !== undefined)).toHaveLength(8);
+  expect([...fake.files.values()].filter(file => file.data !== undefined)).toHaveLength(9);
 });
 
 test('repeated stops on a large attachment preserve the text before falling back to headers', async () => {
@@ -1108,7 +1142,8 @@ test('repeated stops on a large attachment preserve the text before falling back
   fake.maxSize = 25 * 1024 * 1024;
   vi.mocked(parseMail).mockImplementation(parseReal);
   await run();
-  expect(fake.entries[0]?.body).toBe('Hello');
+  expect(fake.entries[0]?.body).toBe('');
+  expect(fake.files.get(email().textBody!)?.data).toBe('Hello');
   expect(email().attachments).toEqual([]);
   expect(email().htmlBody).toBeUndefined();
   expect(email().importWarnings).toContain('repeated interruptions');
@@ -1124,7 +1159,7 @@ test('two messages with many files do not keep yielding to each other', async ()
   await run(1);
   await run(1);
   expect((await status()).counts.done).toBe(2);
-  expect(fake.calls.filter(call => call === 'put')).toHaveLength(140);
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(142);
 });
 
 test('a merged entry is rejected before sending files or writing to the merge target', async () => {
@@ -1138,7 +1173,7 @@ test('a merged entry is rejected before sending files or writing to the merge ta
   expect((await status()).counts.failed).toBe(1);
 });
 
-test('reimport repairs lost attachment PUTs without writing the body twice', async () => {
+test('reimport repairs lost attachment PUTs without writing the body', async () => {
   await deliver(mail, 'original');
   expect(await stub().reimport(fake.entries[0]!.id)).toBe(1);
   vi.mocked(parseMail).mockResolvedValue(rich);
@@ -1147,7 +1182,7 @@ test('reimport repairs lost attachment PUTs without writing the body twice', asy
   await run(30_000);
   fake.intercept = undefined;
   await run(60_000);
-  expect(fake.calls.filter(call => call === 'body')).toHaveLength(1);
+  expect(fake.calls).not.toContain('body');
   expect((await status()).counts.done).toBe(1);
   expect(fake.files.get(email().htmlBody!)?.data).toBe('<b>hi</b>');
   expect(fake.files.get(email().attachments![0]!)?.data).toBe('report');

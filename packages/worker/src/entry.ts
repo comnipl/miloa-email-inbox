@@ -1,5 +1,5 @@
 import {
-  cleanMailText, encodeEmail, prepareEmailBody, truncateUtf8, type Email, type EmailIds, type WorkerConfig,
+  cleanMailText, encodeEmail, truncateUtf8, type Email, type EmailIds, type WorkerConfig,
 } from '@inbox/schema';
 import { deliveryAccount } from './forwarding';
 import type { Identity, Mail } from './ledger';
@@ -52,6 +52,9 @@ export function draft(
     messageId: text(identity.message_id), inReplyTo: parsed.inReplyTo && text(parsed.inReplyTo),
     snippet: parsed.snippet, read: actions.read, starred: actions.star,
   };
+  const plain = parsed.body
+    ? { filename: 'body.txt', contentType: 'text/plain; charset=utf-8', bytes: encoder.encode(parsed.body) }
+    : undefined;
   const html = parsed.html
     ? { filename: 'body.html', contentType: 'text/html; charset=utf-8', bytes: encoder.encode(parsed.html) }
     : undefined;
@@ -65,7 +68,8 @@ export function draft(
 
   function fields(id: (part: MailPart) => string | undefined, rawEml: string | undefined): Email {
     return {
-      ...email, references: lists.references, cc: lists.cc, to: lists.to, rawEml, htmlBody: html && id(html),
+      ...email, references: lists.references, cc: lists.cc, to: lists.to, rawEml,
+      textBody: plain && id(plain), htmlBody: html && id(html),
       attachments: lists.attachments.flatMap(part => id(part) ?? []),
       inlineAssets: lists.inlineAssets.flatMap(({ part, contentId }) => {
         const file = id(part);
@@ -87,15 +91,16 @@ export function draft(
       omit('Values were omitted to fit the entry size limit.');
     }
   }
-  const files = () => [...html ? [html] : [], ...lists.attachments, ...lists.inlineAssets.map(asset => asset.part)];
+  const files = () => [
+    ...html ? [html] : [], ...lists.attachments, ...lists.inlineAssets.map(asset => asset.part), ...plain ? [plain] : [],
+  ];
   if (incomplete && !parsed.needsRawEml && files().length === FILE_LIMIT) {
     (lists.inlineAssets.length ? lists.inlineAssets : lists.attachments).pop();
     omit('A file was omitted to make room for the original.');
   }
 
-  const body = prepareEmailBody(parsed.body);
   return {
-    body, archive: actions.archive, tags, files: files(), incomplete,
+    archive: actions.archive, tags, files: files(), incomplete,
     original: { filename: 'message.eml', contentType: 'message/rfc822', bytes: new Uint8Array(raw) },
     create(uploaded: ReadonlyMap<MailPart, string>, rawEml?: string, tagError?: string) {
       const report = [...tagError ? [`Tags omitted (${tagError}): ${tags.join(', ')}`] : [], ...warnings];
@@ -103,7 +108,7 @@ export function draft(
       if (omitted) report.push('Files were omitted by the upload size limit.');
       if ((incomplete || omitted) && !rawEml) report.push('The original was omitted by the upload size limit.');
       return {
-        title: subject, body, tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
+        title: subject, body: '', tag_ids: tagError ? [ids.tagId] : [ids.tagId, ...tags],
         field_values: encodeEmail({
           ...fields(part => uploaded.get(part), rawEml),
           importWarnings: report.length ? fieldText(report.join('\n')) : undefined,
