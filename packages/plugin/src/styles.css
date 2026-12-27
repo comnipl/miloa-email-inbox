@@ -94,26 +94,28 @@ main { display: grid; grid-template-columns: 400px minmax(0,1fr); height: 100dvh
 .segmented { padding: 2px; border-radius: 8px; gap: 2px; background: var(--control); }
 .segmented button { height: 24px; width: 30px; border-radius: 5px; }
 .segmented [aria-pressed=true] { color: var(--ink); background: var(--pressed); box-shadow: 0 1px 3px #0001; }
-.accounts { padding: 0 12px; height: 36px; flex: none; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.accounts { padding: 0 12px; height: 37px; border-bottom: 1px solid var(--line); flex: none; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .accounts button { height: 36px; padding: 2px 8px 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); white-space: nowrap; flex: none; }
 .accounts [aria-pressed=true] { color: var(--ink); border-color: currentColor; font-weight: 500; }
 .list { position: relative; }
 .scroll, .conversation { overflow: auto; scrollbar-width: thin; overscroll-behavior: contain; }
 .scroll { height: 100%; padding: 8px; }
-.row { display: flex; position: relative; border-radius: 6px; height: 84px; margin-bottom: 2px; }
-.row:has(.labels) { height: 112px; }
+.row { display: flex; position: relative; border-radius: 7px; height: 54px; margin-bottom: 1px; }
+.row:has(.labels) { height: 80px; }
 .row:hover { background: var(--hover); }
 .selecting .row[data-cursor=true] { outline: 1px solid var(--border); }
 .row.active { background: var(--selected); --muted: var(--text); }
-.summary { flex-direction: column; align-items: stretch; justify-content: flex-start; width: 100%; gap: 2px; text-align: left;
-  padding: 10px 12px 10px 24px; transition: padding-left 180ms cubic-bezier(.2,0,0,1); user-select: none; }
+.summary { flex-direction: column; align-items: stretch; justify-content: flex-start; width: 100%; gap: 0; text-align: left;
+  padding: 7px 12px 7px 24px; transition: padding-left 180ms cubic-bezier(.2,0,0,1); user-select: none; }
 .summary:hover, .check:hover { background: transparent; }
 .summary small { white-space: nowrap; font-weight: 400; }
-.summary .line, .summary > .clip { flex: none; height: 20px; }
-.unread .summary .line, .unread .summary small:last-child { color: var(--ink); font-weight: 500; }
-.unread .summary .line:first-child { font-weight: 600; }
+.summary .line { flex: none; height: 20px; color: var(--ink); font-weight: 500; }
+.summary .preview { color: var(--text); font-size: 13px; font-weight: 400; }
+.preview b { font-weight: inherit; }
+.unread .preview b, .unread .summary small:last-child { color: var(--ink); font-weight: 550; }
+.unread .summary .line:first-child { font-weight: 650; }
 .summary .labels { margin-top: 4px; overflow: hidden; flex: none; }
-button.check { position: absolute; top: 8px; left: 0; width: 24px; height: 24px; transition: transform 180ms cubic-bezier(.2,0,0,1); }
+button.check { position: absolute; top: 5px; left: 0; width: 24px; height: 24px; transition: transform 180ms cubic-bezier(.2,0,0,1); }
 .unread button.check > span { background: var(--accent); width: 8px; height: 8px; border-radius: 100%; }
 .selecting button.check { transform: translateX(8px); }
 .selecting .summary { padding-left: 40px; }
@@ -143,13 +145,12 @@ button.check { position: absolute; top: 8px; left: 0; width: 24px; height: 24px;
 .problems button { width: 100%; height: 22px; text-align: left; }
 .problems small { margin: 6px 0; }
 .problems .alert, .settings .alert { color: #eab308; }
-.skeleton { padding: 12px 24px; }
-.skeleton div { margin-bottom: 26px; display: grid; gap: 8px; }
+.skeleton { padding: 11px 24px; }
+.skeleton div { margin-bottom: 23px; display: grid; gap: 8px; }
 .skeleton span { background: var(--line); height: 12px; border-radius: 4px; max-width: 100%; width: 120px; }
 .skeleton div:nth-child(3n+2) span:first-child { width: 150px; }
 .skeleton div:nth-child(3n) span:first-child { width: 180px; }
-.skeleton span:nth-child(2) { width: 200px; }
-.skeleton span:nth-child(3) { width: 290px; opacity: .65; }
+.skeleton span:nth-child(2) { width: 290px; opacity: .65; }
 .status, .more-results { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; }
 .status { padding: 104px 16px 20px; }
 .scroll .status { padding-top: 96px; }

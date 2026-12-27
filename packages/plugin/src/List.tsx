@@ -6,7 +6,7 @@ import { dateLabel, Icon, Label, sender, Status, subjectLabel } from './ui';
 
 export function Loading() {
   return <div className="skeleton" role="status" aria-label="Loading emails">
-    {Array.from({ length: 6 }, (_, i) => <div key={i}><span /><span /><span /></div>)}
+    {Array.from({ length: 10 }, (_, i) => <div key={i}><span /><span /></div>)}
   </div>;
 }
 
@@ -76,9 +76,9 @@ function Item({ row, tags, selected, toggle, open, current, cursor }: Pick<ListP
         {members.some(m => m.email.attachments?.length) && <Icon name="clip" size={14} />}
         <small>{dateLabel(latest.email.receivedAt)}</small>
       </span>
-      <span className="line"><span className="clip grow">{subject}</span>
+      <span className="line preview"><span className="clip grow"><b>{subject}</b>
+        {latest.email.snippet && <span className="muted"> — {latest.email.snippet}</span>}</span>
         {row.starred && <Icon name="starred" size={14} />}</span>
-      <span className="clip muted">{latest.email.snippet}</span>
       {!!labels.length && <span className="labels">{labels.map(tag => <Label key={tag.id} tag={tag} />)}</span>}
     </button>
   </div>;
