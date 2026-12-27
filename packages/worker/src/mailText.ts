@@ -1,4 +1,4 @@
-import { BODY_BYTES, cleanMailText, SNIPPET_BYTES, truncateUtf8 } from '@inbox/schema';
+import { BODY_BYTES, cleanMailText, excerpt, truncateUtf8 } from '@inbox/schema';
 import { Parser } from 'htmlparser2';
 
 const OMITTED = '\n\n… (Message truncated)';
@@ -80,20 +80,6 @@ function plainBody(text: string): string {
   const body = cleanMailText(text.slice(0, BODY_BYTES + 1));
   if (truncateUtf8(body, BODY_BYTES) === body) return body;
   return truncateUtf8(body, BODY_BYTES - new TextEncoder().encode(OMITTED).length) + OMITTED;
-}
-
-function excerpt(text: string): string {
-  let snippet = '';
-  for (const [line] of text.matchAll(/[^\r\n]+/g)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('>')) continue;
-    if (/^(?:On .+ wrote:|.+(?:さん|様)は書きました[:：])$/i.test(trimmed)) continue;
-    if (/^(?:--|-{2,}\s*Original Message\s*-{2,})$/i.test(trimmed)) break;
-    if (snippet) snippet += ' ';
-    snippet += trimmed.slice(0, SNIPPET_BYTES);
-    if (snippet.length >= SNIPPET_BYTES) break;
-  }
-  return truncateUtf8(cleanMailText(snippet), SNIPPET_BYTES);
 }
 
 export function mailText(plain = '', html = '') {

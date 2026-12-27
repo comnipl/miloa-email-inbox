@@ -8,7 +8,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "build": "pnpm -r run build",
-    "setup-tag": "tsx scripts/setup-tag.ts"
+    "setup-tag": "tsx scripts/setup-tag.ts",
+    "migrate-body": "tsx scripts/migrate-body.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
