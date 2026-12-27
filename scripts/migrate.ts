@@ -110,7 +110,12 @@ export async function migrate({ workspaceId, baseUrl = 'https://api.miloa.io', t
     return 'migrated';
   }
 
-  resolveEmailTag(await api<Tag>('/tags/' + ids.tagId), ids);
+  const tag = await api<Tag>('/tags/' + ids.tagId);
+  try {
+    resolveEmailTag(tag, ids);
+  } catch {
+    throw new Failure('schema_mismatch');
+  }
   const counts: Record<string, number> = {};
   let cursor: string | null | undefined;
   do {

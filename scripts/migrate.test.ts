@@ -105,6 +105,15 @@ test('preview scans empty and archived pages, compares both copies, and writes n
 
 const apply = () => migrate({ ...options, apply: true });
 
+test('reports an incompatible tag before scanning or writing entries', async () => {
+  const { hooks, calls } = server();
+  hooks.before = stage => stage === 'tag' ? Response.json({
+    ...tag, fields: tag.fields.filter(item => item.field_id !== field),
+  }) : undefined;
+  await expect(apply()).rejects.toThrow('schema_mismatch');
+  expect(calls).toEqual(['tag']);
+});
+
 test('assigns the file before clearing, keeps other fields and is idempotent', async () => {
   const original = entry(3, { [ids.fields.snippet]: { type: 'text', value: text } });
   const { calls, files, fetch } = server([original]);

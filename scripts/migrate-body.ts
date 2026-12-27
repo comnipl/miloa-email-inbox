@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { parseEmailIds } from '@inbox/schema';
+import { parseEmailIds, type EmailIds } from '@inbox/schema';
 import { errorCode, migrate } from './migrate';
 
 async function main() {
@@ -10,7 +10,14 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  const ids = parseEmailIds(JSON.parse(await readFile(path, 'utf8')));
+  let ids: EmailIds;
+  try {
+    ids = parseEmailIds(JSON.parse(await readFile(path, 'utf8')));
+  } catch {
+    console.error('invalid_ids');
+    process.exitCode = 1;
+    return;
+  }
   if (MILOA_TAG_ID && MILOA_TAG_ID !== ids.tagId) {
     console.error('tag_mismatch');
     process.exitCode = 1;

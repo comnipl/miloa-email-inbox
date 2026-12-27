@@ -6,6 +6,7 @@
 - `packages/worker` (`@inbox/worker`) is the Cloudflare Email Worker that receives, stores, parses, and ingests emails into miloa (`src/index.ts` handlers and `Env`, `src/inbox.ts` Durable Object, `src/ledger.ts` SQLite ledger, `src/parseMail.ts`, `src/miloa.ts` API client), along with `config.example.json` and `wrangler.jsonc` bindings (the bucket name is a placeholder).
 - `packages/plugin` (`@inbox/plugin`) is the miloa View Plugin for reading email entries. `src/Inbox.tsx` and `src/Settings.tsx` use the mailbox hooks in `src/data`. The isolated HTML renderer lives in `src/html-email`.
 - `scripts/setup-tag.ts` and `scripts/setup.ts` provide the `pnpm setup-tag` CLI that manages the `Email` tag and prints the `EmailIds` JSON mapping.
+- `scripts/migrate-body.ts`, `scripts/migrate.ts`, and `scripts/legacy.ts` provide the `pnpm migrate-body` CLI that previews and migrates legacy Worker-written entry bodies into `Text Body` files.
 
 ## Commands and Build Outputs
 
@@ -18,14 +19,15 @@ Use `nix develop` (Node 24, pnpm via Corepack, and NixOS `workerd` and Chromium)
 
 The build produces `packages/worker/dist/worker.js` and `packages/plugin/dist/email-inbox.miloaplugin`.
 
-## `setup-tag` Verification
+## `setup-tag` and `migrate-body` Verification
 
-`MILOA_API_URL` defaults to `https://api.miloa.io` in `scripts/setup.ts`. When verifying `pnpm setup-tag`, always set `MILOA_API_URL` explicitly to a local or test environment URL and use test values for `MILOA_WORKSPACE_ID` and `MILOA_SETUP_TOKEN`.
+`MILOA_API_URL` defaults to `https://api.miloa.io` in `scripts/setup.ts` and `scripts/migrate.ts`. When verifying `pnpm setup-tag` or `pnpm migrate-body`, always set `MILOA_API_URL` explicitly to a local or test environment URL and use test values for `MILOA_WORKSPACE_ID` and `MILOA_SETUP_TOKEN`.
 
 - With no file argument, `pnpm setup-tag` looks up the `Email` tag by name by default. It creates the tag if absent and appends any missing fields by name.
-- When optional `MILOA_TAG_ID` is set, the script selects an existing tag by ID and fails if it is not found.
+- When optional `MILOA_TAG_ID` is set, `pnpm setup-tag` selects an existing tag by ID and fails if it is not found.
 - During testing, run `pnpm setup-tag` twice and confirm the second run returns the same ID mapping without making write requests.
 - After renaming the tag, fields, variants, or inline asset fields, pass the saved ID mapping file (for example, `pnpm setup-tag email-ids.json`) to verify by ID without making write requests.
+- `pnpm migrate-body email-ids.json` runs a read-only preview without writing; pass `--apply` as the trailing argument (`pnpm migrate-body email-ids.json --apply`) to apply writes. Use a separate least-privilege test token for `MILOA_SETUP_TOKEN` (no tag-write permission needed) and verify only against a local or mock server.
 
 ## Verification and PR Workflow
 
@@ -33,5 +35,5 @@ The build produces `packages/worker/dist/worker.js` and `packages/plugin/dist/em
 - Open a PR early to start review.
 - Rely on CI on the latest commit as the shared full verification (`pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`, and a non-empty `packages/plugin/dist/email-inbox.miloaplugin`). Do not repeat the same full suite locally unless needed.
 - Never commit real config files, ID mappings, or tokens such as `config.json`, `email-ids.json`, `.env*`, or `.dev.vars*`.
-- Update `docs/worker-setup.md` together with changes to `Env` (`packages/worker/src/index.ts`), `packages/worker/wrangler.jsonc`, `packages/schema/src/config.ts`, or `scripts/setup.ts`.
+- Update `docs/worker-setup.md` together with changes to `Env` (`packages/worker/src/index.ts`), `packages/worker/wrangler.jsonc`, `packages/schema/src/config.ts`, `scripts/setup.ts`, `scripts/migrate-body.ts`, `scripts/migrate.ts`, or `scripts/legacy.ts`.
 - Do not deploy to or change a real Cloudflare account or miloa workspace without the user's approval. Verify with a local or test environment.

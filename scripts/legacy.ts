@@ -19,9 +19,12 @@ export function restoreText(body: string, snippet?: string) {
       opener => opener.slice(0, -1));
   if (escape(text) !== prefix) return;
   if (!truncated) return snippet === undefined || excerpt(text) === snippet ? text : undefined;
-  // The old byte limit could cut a neutralized directive before its opening bracket.
+  return restoreTruncatedDirective(text) + omitted;
+}
+
+function restoreTruncatedDirective(text: string) {
   return text.replace(/(:{1,2})\u200b([a-z]*)$/, (end, colons, name) => {
     const names = colons === ':' ? ['entry'] : ['image', 'pdf', 'audio', 'video', 'file', 'entry'];
     return names.some(value => value.startsWith(name)) ? colons + name : end;
-  }) + omitted;
+  });
 }
