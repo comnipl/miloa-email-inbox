@@ -1,6 +1,6 @@
 import type { UpdateEntry } from '@comnipl/miloa-plugin-contract';
 import type { EmailIds } from '@inbox/schema';
-import type { Header, List, Row } from './list';
+import type { List, Row } from './list';
 import { defaults, entries, threadCriteria, type Mail, type Problem, type Query, type Source, type Thread } from './search';
 
 export type Change =
@@ -70,7 +70,7 @@ export async function write(
   return { failures, succeeded: [...ids] };
 }
 
-function changed<T extends Header>(mail: T, change: Change): T {
+function changed<T extends Mail>(mail: T, change: Change): T {
   switch (change.kind) {
     case 'read':
     case 'starred':
@@ -93,7 +93,7 @@ export function editThread(items: (Mail | Problem)[], { ids, change }: Edit) {
     .map(item => ids.has(item.id) && 'email' in item ? changed(item, change) : item);
 }
 
-function visible(mail: Header, query: Query) {
+function visible(mail: Mail, query: Query) {
   const { email, archived } = mail;
   if (query.folder === 'archive' ? !archived : (!query.folder || query.folder === 'inbox') && archived) return false;
   if (query.unread && email.read) return false;
@@ -104,7 +104,7 @@ function visible(mail: Header, query: Query) {
   return true;
 }
 
-function matchesText({ email }: Header, query: Query) {
+function matchesText({ email }: Mail, query: Query) {
   if (!query.text?.trim()) return true;
   const fold = (value: string) => value.replace(/[A-Z]/g, letter => letter.toLowerCase());
   const needle = fold(query.text.trim());

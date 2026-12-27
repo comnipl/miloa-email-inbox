@@ -34,6 +34,7 @@ const email = v.object({
   inReplyTo: text,
   references: texts,
   threadId: text,
+  textBody: v.optional(miloaId),
   htmlBody: v.optional(miloaId),
   attachments: v.optional(v.array(miloaId)),
   inlineAssets: v.optional(v.array(v.object({ contentId: mailText, file: miloaId }))),
@@ -70,6 +71,7 @@ export function encodeEmail(input: Email, ids: EmailIds): FieldValues {
           type: key === 'attachments' ? 'file' : 'text', value,
         })) };
         break;
+      case 'textBody':
       case 'htmlBody':
       case 'rawEml':
         result[id] = { type: 'file', value: mail[key] };

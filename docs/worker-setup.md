@@ -49,13 +49,15 @@ Read this section before touching Cloudflare Email Routing.
 
    - `MILOA_WORKSPACE_ID` is the 26-character ID after `/w/` in your miloa app URL.
    - The default API URL is `https://api.miloa.io`. Set `MILOA_API_URL` to override it.
-   - Running `setup-tag` again with no file argument matches fields, `Inline Assets` subfields, and `Direction` variants by name, even when `MILOA_TAG_ID` selects the tag. It produces the same output and makes no changes once all 21 fields exist. If an existing `Email` tag is missing fields, `setup-tag` adds them (inserting `Subject` right before `From Address` if absent) and keeps the existing title template setting (unset or custom). If you renamed fields or variants, restore their original names before running `setup-tag` without a file argument.
+   - Running `setup-tag` again with no file argument matches fields, `Inline Assets` subfields, and `Direction` variants by name, even when `MILOA_TAG_ID` selects the tag. It produces the same output and makes no changes once all 22 fields exist. If an existing `Email` tag is missing fields, `setup-tag` adds them (inserting `Subject` right before `From Address` if absent, and appending other missing fields such as `Text Body`) and keeps the existing title template setting (unset or custom). If you renamed fields or variants, restore their original names before running `setup-tag` without a file argument.
    - Passing a saved current mapping file (`pnpm setup-tag email-ids.json`) verifies the tag by ID without making write requests. It cannot upgrade an older mapping.
    - If multiple tags are named `Email`, the script stops; set `MILOA_TAG_ID` to choose one.
 
 3. Revoke the setup token in miloa.
 
-When creating a new `Email` tag, `setup-tag` defines all 21 fields and places `Subject` before `From Address` as the canonical subject field. It also sets the tag's title template to derive entry titles from `Subject`, so editing `Subject` updates the title automatically. On import, the Worker writes the parsed subject to both `Subject` and the entry's manual title. If the subject is missing or empty, it uses `(No Subject)`. Values longer than 4 KiB of UTF-8 are truncated, which records `Import Warnings` and attempts to attach the original in `Raw EML`. When a title template is configured, it takes precedence over the manual title. Without a template, the manual title is used as the entry title.
+When creating a new `Email` tag, `setup-tag` defines all 22 fields and places `Subject` before `From Address` as the canonical subject field. It also sets the tag's title template to derive entry titles from `Subject`, so editing `Subject` updates the title automatically. On import, the Worker writes the parsed subject to both `Subject` and the entry's manual title. If the subject is missing or empty, it uses `(No Subject)`. Values longer than 4 KiB of UTF-8 are truncated, which records `Import Warnings` and attempts to attach the original in `Raw EML`. When a title template is configured, it takes precedence over the manual title. Without a template, the manual title is used as the entry title.
+
+The Worker stores plain text (including text extracted from HTML emails when no non-empty plain-text part exists) as `body.txt` (`text/plain; charset=utf-8`) in the optional `Text Body` (`textBody`) file field, which counts toward the 256-file limit per entry. When the message has no text, no `Text Body` file is created. `Text Body` replaces NUL bytes with U+FFFD without Markdown escaping or `U+200B` insertion and is truncated to 64 KiB of UTF-8 (appending `\n\n… (Message truncated)` when truncated); `Snippet` remains a 1 KiB excerpt. Truncating `Text Body` or `Snippet` alone does not add `Import Warnings` or attach `Raw EML`, whereas omitting `Text Body` due to the upload size limit records a warning and triggers an attempt to attach the original. The Worker creates each entry with an empty entry body (`""`) and never writes to the entry body afterward, leaving it free for your own notes.
 
 Renaming the `Email` tag or its fields later is safe because the Worker uses IDs. Deleting a field or changing a field's type pauses ingestion until fixed.
 
@@ -102,7 +104,7 @@ Copy the token immediately; miloa shows it once.
    wc -c packages/worker/config.json
    ```
 
-   Each Cloudflare Worker variable or secret is limited to 5 KB ([Cloudflare Workers limits: Environment variables](https://developers.cloudflare.com/workers/platform/limits/#environment-variables)). `email-ids.json` is about 1.2 KB. Roughly 28 single-condition rules fit in minified JSON (estimate).
+   Each Cloudflare Worker variable or secret is limited to 5 KB ([Cloudflare Workers limits: Environment variables](https://developers.cloudflare.com/workers/platform/limits/#environment-variables)). `email-ids.json` is about 1.3 KB. Roughly 28 single-condition rules fit in minified JSON (estimate).
 
 ### 4. Deploy with no mail routed
 
@@ -327,24 +329,96 @@ Changes to `accounts` and `forwardingRecipients` affect account selection until 
 
 ### Update the Worker
 
-From the repository root:
+From the repository root, get the new code and dependencies first.
 
 ```bash
 git pull
 pnpm install --frozen-lockfile
-cd packages/worker && pnpm exec wrangler deploy
 ```
 
-Keep your local `bucket_name` edit in `packages/worker/wrangler.jsonc`. Secrets, the R2 bucket, and the queue remain intact.
+If you already have a 22-field mapping, run `pnpm exec wrangler deploy` from `packages/worker`. Otherwise, complete the upgrade below. Keep your local `bucket_name` edit in `packages/worker/wrangler.jsonc`. Secrets, the R2 bucket, and the queue remain intact.
 
-If you are upgrading from a version before the `Subject` field was added, update the `Email` tag and `EMAIL_IDS` (which now requires `fields.subject`) before or alongside deploying:
+If you are upgrading from an earlier 21-field version (before `Text Body`) or 20-field version (before `Subject`), follow this order:
 
-1. Issue a temporary setup token as in [Step 1](#1-create-the-email-tag). If you renamed any fields, `Inline Assets` subfields, or `Direction` variants on the `Email` tag, restore their original names first. Running `setup-tag` without a file argument always matches fields and variants by name, even when `MILOA_TAG_ID` is set.
-2. Run `pnpm --silent setup-tag > email-ids.new.json` without a file argument (set `MILOA_TAG_ID` if you renamed the tag or have multiple tags named `Email`). Write to a separate file so your existing `email-ids.json` is not overwritten if the command fails. Do not pass an older `email-ids.json` file because the file argument only verifies a current mapping by ID and cannot add missing fields.
-3. `setup-tag` inserts `Subject` before `From Address` and leaves the existing title template setting (unset or custom) unchanged. If you want entry titles to follow `Subject`, configure the `Email` tag's title template in miloa to use `Subject`.
-4. From `packages/worker`, upload the updated mapping with `pnpm exec wrangler secret put EMAIL_IDS < ../../email-ids.new.json`. Once the upload succeeds, replace `email-ids.json` with `email-ids.new.json` in the repository root (so no untracked mapping file remains) and revoke the setup token. No additional `MILOA_TOKEN` permissions are required.
+1. **Add missing fields to the `Email` tag:**
+   1. Issue a temporary setup token as in [Step 1](#1-create-the-email-tag). If you renamed any fields, `Inline Assets` subfields, or `Direction` variants on the `Email` tag, restore their original names first. Running `setup-tag` without a file argument always matches fields and variants by name, even when `MILOA_TAG_ID` is set.
+   2. Run `pnpm --silent setup-tag > email-ids.new.json` without a file argument (set `MILOA_TAG_ID` if you renamed the tag or have multiple tags named `Email`). Write to a separate file so your existing `email-ids.json` is not overwritten if the command fails. Do not pass an older `email-ids.json` file because the file argument only verifies a current 22-field mapping by ID without making writes.
+   3. `setup-tag` appends `Text Body` (and, if upgrading from a 20-field version, inserts `Subject` before `From Address`) while leaving the existing title template setting (unset or custom) unchanged. If you want entry titles to follow `Subject`, configure the `Email` tag's title template in miloa to use `Subject`.
+   4. Revoke the setup token.
 
-Existing entries imported before the `Subject` field existed are not migrated or backfilled (including by `/reimport`).
+2. **Upload the 22-field `EMAIL_IDS` and deploy the Worker:**
+   1. From `packages/worker`, upload the updated mapping with `pnpm exec wrangler secret put EMAIL_IDS < ../../email-ids.new.json` and deploy with `pnpm exec wrangler deploy`.
+   2. Once both succeed, replace `email-ids.json` with `email-ids.new.json` in the repository root (so no untracked mapping file remains). No additional `MILOA_TOKEN` permissions are required.
+   3. While Worker code and `EMAIL_IDS` are briefly out of sync during the switch, ingestion may pause (`invalid_config` or `schema_mismatch`). Incoming mail that arrives during the switch is still stored in R2 and queued in the Durable Object. Check `GET /status` afterward and run `POST /retry` if the queue paused.
+
+3. **Update the plugin and recreate Email Inbox views:**
+   - Follow [Update the plugin](plugin-setup.md#update-the-plugin) to upload the new plugin package, create a new Email Inbox view with all 22 field IDs, and delete the old view (older saved settings are rejected by strict validation).
+   - After updating the plugin and before running body migration, older emails cannot display their plain-text version (`No plain text available`).
+
+4. **Preview and run legacy body migration:**
+   - Follow [Migrate legacy entry bodies](#migrate-legacy-entry-bodies) to run a read-only preview first, inspect the target IDs, and then apply the migration.
+
+Existing entries imported before the `Subject` field existed do not have `Subject` backfilled (including by `migrate-body` or `/reimport`).
+
+### Migrate legacy entry bodies
+
+Older versions of the Worker stored plain-text email bodies in the miloa entry body. Use `pnpm migrate-body` to move those legacy bodies into `Text Body` (`body.txt`, `text/plain; charset=utf-8`) and clear the entry body for your own notes.
+
+Do not use `/reimport` for this migration: original `.eml` files in R2 may already have expired under `rawRetentionDays`, `/reimport` also overwrites other content fields (`Snippet`, `HTML Body`, `Attachments`, `Inline Assets`, `Raw EML`, `Import Warnings`), and `/reimport` intentionally leaves the entry body untouched.
+
+1. **Issue a separate, least-privilege migration token** (do not reuse the `setup-tag` token or the Worker's long-lived `MILOA_TOKEN`). Migration needs read access to `Email` entries, write access to `Email` entry fields and bodies, read access to the `Email` tag definition, and file read/write access. It does **not** need tag modification or management permissions (`Tags` write) or entry `Manage` permission:
+   - **In a workspace without roles:** open **Settings > Access tokens**, set matcher to **Any of these tags** = `Email`, grant **Entries** read and write, **Tags** read, and **Files** read and write, leave **Tags** write and all other permissions unset, and set **Expires** to **30 days**.
+   - **In a workspace with roles:** open **Settings > Roles** and create a temporary workspace role with every permission turned off. On the `Email` tag's **Permissions** tab, allow **Tags**: **Read** and **Edit field values**, and **Entries**: **Read** and **Edit title & body** (**Manage** is not needed). Then open **Settings > Access tokens**, select only this role (remove `@workspace`), set Access mode to **Read & write**, and set **Expires** to **30 days**.
+
+2. **Run a read-only preview first** from the repository root using the 22-field `email-ids.json` file. Connection variables match `setup-tag` (`MILOA_WORKSPACE_ID`, `MILOA_SETUP_TOKEN` set to your migration token, optional `MILOA_API_URL` defaulting to `https://api.miloa.io`, and optional `MILOA_TAG_ID` which is checked against `tagId` in the file):
+
+   ```bash
+   export MILOA_WORKSPACE_ID=...
+   read -rs MILOA_SETUP_TOKEN && export MILOA_SETUP_TOKEN
+   pnpm migrate-body email-ids.json
+   ```
+
+   Without `--apply`, `migrate-body` performs no writes. It verifies the `Email` tag against `email-ids.json`, scans every page of `Email` entries (including archived entries), and checks each non-empty entry body against the legacy Worker format. For bodies without a truncation marker, it also compares the restored excerpt to `Snippet` when present. For eligible bodies, it checks any existing `Text Body` file against the restored text.
+
+   **Check every entry marked `would_migrate` or `would_clear` for notes.** A plain-text note can look like part of the original message, especially if `Snippet` is missing. Even when `Snippet` matches, it can miss notes after a signature separator or beyond the first 1 KiB of the excerpt. Migration can move those notes into `Text Body`, where a later `/reimport` can overwrite them. Save notes separately before applying and restore them to the entry body afterward. The command scans again when you apply it, so avoid editing entries during migration.
+
+3. **Apply the migration** by passing `--apply` as the trailing argument after the IDs file, then unset and revoke the migration token (and delete any temporary role):
+
+   ```bash
+   pnpm migrate-body email-ids.json --apply
+   unset MILOA_SETUP_TOKEN
+   ```
+
+   For eligible entries without `Text Body`, the command follows these steps.
+
+   1. Restores the unescaped plain text (removing legacy Markdown escaping and `U+200B` directive neutralizers).
+   2. Uploads `body.txt` (`text/plain; charset=utf-8`).
+   3. Sets `Text Body` with `expected_revision` while keeping the current entry body intact.
+   4. Re-reads the entry and downloads the file to verify it byte-for-byte against the restored text.
+   5. Clears the entry body to `""` using the updated `expected_revision`.
+
+   If both the entry body and `Text Body` are already present, `migrate-body` clears the entry body only when `Text Body` matches the restored text byte-for-byte. If a run is interrupted, re-running with `--apply` is safe: already-cleared entries are skipped as `empty`, and entries that already have a matching `Text Body` skip re-uploading and only clear the entry body.
+
+#### Migration output, exit status, and manual handling
+
+`migrate-body` never logs entry bodies, subjects, email addresses, or tokens. For every non-`empty` entry it prints one JSON line (`{"id":"<entry-id>","code":"<code>"}`), and prints a JSON summary of counts by code when the scan completes.
+
+- **Exit status `0`:** The scan finished and every entry had a clean outcome (`empty`, `would_migrate`, `would_clear`, or `migrated`).
+- **Exit status `1`:** Invalid CLI arguments (`invalid_arguments`), `MILOA_TAG_ID` mismatch (`tag_mismatch`), a fatal error (such as tag schema mismatch, `invalid_id`, or `http_401`, `http_429` or `http_503`), or at least one entry ended with an unchanged or failure code below.
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| `invalid_ids` | The mapping file is missing, unreadable, or invalid. | Check the path and use the 22-field mapping from `setup-tag`. |
+| `schema_mismatch` | The tag definition does not match the saved mapping. | Check the workspace, tag, field IDs and types. Complete the tag upgrade and verify the mapping with `pnpm setup-tag email-ids.json` before trying again. |
+| `empty` | Entry body is already empty (counted in summary only). | None. |
+| `would_migrate` | Preview: eligible legacy body with no `Text Body` yet. | Confirm the entry ID does not hold handwritten notes, then run with `--apply`. |
+| `would_clear` | Preview: eligible legacy body whose existing `Text Body` matches byte-for-byte. | Confirm the entry ID, then run with `--apply` to clear the entry body. |
+| `migrated` | Applied: `Text Body` verified and entry body cleared. | None. |
+| `unrecognized` | Entry body does not match legacy format/`Snippet`, or contains body-embedded file attachments (`file_ids`). Left untouched. | Open the entry by ID in miloa. Keep your notes or embedded files in the entry body, and if you also want plain text in `Text Body`, upload `body.txt` manually. |
+| `mismatch` | `Text Body` is not a file or its bytes do not match the restored entry body (either on an existing `Text Body` or when verifying a newly uploaded file). Entry body was not cleared. | Open the entry by ID, compare `Text Body` and the entry body, and resolve manually. |
+| `changed` | Re-reading the entry after setting `Text Body` showed unexpected changes; entry body was not cleared. | Open the entry by ID to check concurrent edits or notes, then re-run preview/`--apply` or resolve manually. |
+| `http_409` | A conflict occurred, for example because the entry changed during migration. | Check the entry and preserve any notes before previewing again. |
+| `too_large`, `upload_failed`, `invalid_entry`, `http_<status>`, `request_failed` | Upload size limit exceeded, incomplete upload, invalid entry payload, or HTTP/network error. A lost response can mean a write succeeded. Check the entry and preview again. An upload interrupted before the field was set can leave an unattached file. | Fix the cause (for example, replace an expired token on `http_401`, wait and retry after `http_429`/`http_503`, or handle `too_large` manually) and re-run. |
 
 ### Manage retention
 
@@ -408,8 +482,8 @@ After updating the Worker, you can re-import messages one at a time while their 
 
 What re-import updates and preserves:
 
-- Updates the entry body, `Snippet`, `HTML Body`, `Attachments`, `Inline Assets`, `Raw EML`, and `Import Warnings`. Manual edits to those parts can be overwritten.
-- Preserves `Read`, `Starred`, tags, archived state, `Account`, `Message ID`, `Thread ID`, and the ledger deduplication key (re-importing does not reassign an existing message to another account). Re-importing does not overwrite `Subject` or the entry's manual title (a custom title template that references updated fields can still change the derived title).
+- Updates `Snippet`, `Text Body`, `HTML Body`, `Attachments`, `Inline Assets`, `Raw EML`, and `Import Warnings`. Manual edits to those fields can be overwritten. Re-import refreshes parse warnings while retaining earlier rule-action warnings (`Tags omitted (...)` and `Archive failed: ...`), and attempts to retain `Raw EML` if the entry already has it, if `rawEml` is `"always"`, or if the re-import is partial.
+- Preserves the entry body (your notes), `Read`, `Starred`, tags, archived state, `Account`, `Message ID`, `Thread ID`, and the ledger deduplication key (re-importing does not reassign an existing message to another account). Re-importing does not overwrite `Subject` or the entry's manual title (a custom title template that references updated fields can still change the derived title).
 - Does not restore an entry deleted in miloa.
 - Does not reset R2 retention (`rawRetentionDays` still counts from when the message first finished importing). While a re-import is `queued` or `failed`, the original stays in R2 even past expiration for recovery or `POST /retry`; once it succeeds, the original deadline applies again and an already-expired original becomes eligible for deletion.
 

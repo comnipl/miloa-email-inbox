@@ -12,13 +12,14 @@ const mail: Email = {
   to: ['you@example.org'], cc: [], account: 'Work', starred: true, sentAt: minimal.receivedAt,
   snippet: 'hello', messageId: 'A@example.com', importWarnings: 'partial',
   inReplyTo: 'a@example.com', references: ['root@example.com', 'a@example.com'],
-  threadId: 'root@example.com', htmlBody: file, attachments: [file],
+  threadId: 'root@example.com', textBody: file, htmlBody: file, attachments: [file],
   inlineAssets: [{ contentId: 'logo', file }], rawEml: file,
 };
 
 test('maps the whole Email schema to miloa field and variant IDs', () => {
   const values = encodeEmail(mail, ids);
-  expect(Object.keys(values)).toHaveLength(21);
+  expect(Object.keys(values)).toHaveLength(22);
+  expect(values[ids.fields.textBody]).toEqual({ type: 'file', value: file });
   expect(values[ids.fields.subject]).toEqual({ type: 'text', value: 'Meeting 📅' });
   expect(values[ids.fields.direction]).toEqual({
     type: 'enum', value: { variant_id: ids.direction.Inbound, field_values: {} },

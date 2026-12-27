@@ -40,8 +40,8 @@ The plugin manifest (`packages/plugin/manifest.json`) requests the permissions b
 | --- | --- |
 | `entries:read` | List emails and threads, search and filter mail, show unread counts, and watch for new or changed emails. |
 | `entries:write` | Mark emails read or unread, star or unstar, archive or move back to Inbox, add or remove tags, and delete emails. |
-| `tags:read` | Find the `Email` tag and verify its 21 fields, and list other tags so you can apply them as labels. |
-| `files:read` | Read `HTML Body` files, `Inline Assets` (`cid:` images), and attachment names and sizes. Without it, HTML emails fall back to plain text. |
+| `tags:read` | Find the `Email` tag and verify its 22 fields, and list other tags so you can apply them as labels. |
+| `files:read` | Read `Text Body` files, `HTML Body` files, `Inline Assets` (`cid:` images), and attachment names and sizes. Required to display both plain-text and HTML emails. |
 | `ui:navigate` | Open the underlying miloa entry when you select **Open entry** or inspect an email that cannot be shown. |
 | `ui:download` | Download attachments and original `.eml` files (**Download original**). |
 | `ui:open_url` | Open `http`, `https`, `mailto`, and `tel` links from plain-text and HTML emails outside miloa. |
@@ -68,8 +68,8 @@ Important permission notes:
 3. Under **View Type > Plugins**, select **Email Inbox**.
 4. Configure **Plugin Settings** (**Email Inbox Settings**):
    - **Email tag:** Choose your `Email` tag. If only one tag in the workspace is named `Email`, it is selected automatically.
-     - The plugin checks [all 21 fields](../packages/schema/email-tag.json) and their types, including the `Direction` variants and `Inline Assets` subfields.
-     - When valid, the status reads *"All 21 fields found. You can rename them later without breaking this view."* After you save the view, it stores the tag, field, and variant IDs, so renaming them later keeps working. Deleting one of the 21 fields or changing its type breaks the view until fixed.
+     - The plugin checks [all 22 fields](../packages/schema/email-tag.json) and their types, including the `Direction` variants and `Inline Assets` subfields.
+     - When valid, the status reads *"All 22 fields found. You can rename them later without breaking this view."* After you save the view, it stores the tag, field, and variant IDs, so renaming them later keeps working. Deleting one of the 22 fields or changing its type breaks the view until fixed.
    - **Default list:** Choose **Threads** (default) or **Messages**.
    - **Show external images:** On by default. Turn this off to block remote images in HTML emails so senders cannot use them to detect when you open an email (embedded `cid:` inline images still render).
 5. Select **Create**.
@@ -80,10 +80,10 @@ To change these settings later, right-click the view in the sidebar and choose *
 
 - **No sending or replying:** The view is for reading and organizing imported mail only.
 - **Folders and accounts:** Switch between **Inbox**, **Starred**, and **All Mail** from the mailbox menu, and filter by **All accounts** or an individual account. Change **Default list** in the view settings to list threads or single messages.
-- **Read state:** Opening an email marks it as read once its body is readable—immediately for plain-text mail, and once the HTML body finishes rendering for HTML mail. In a thread, only the latest message starts expanded. Older messages are marked read when you expand them and their body finishes loading.
+- **Read state and plain-text display:** Plain-text emails are loaded from `Text Body` (up to 64 KiB). The plugin ignores the entry body, which is reserved for your notes. Both plain-text and HTML emails require `files:read`. Opening an email marks it as read only after its body becomes readable. This happens once `Text Body` finishes loading with non-empty text for plain-text mail, or once `HTML Body` finishes rendering for HTML mail. If `files:read` is missing (**File read permission required**), if `Text Body` is absent or empty (**No plain text available**), or if loading fails (**Couldn’t load plain text** / **Couldn’t show the HTML version** with **Try again**, and **Show plain text** when an HTML email also has `Text Body`), the email stays unread until a retry or view switch succeeds. In a thread, only the latest message starts expanded. Older messages are marked read when you expand them and their body finishes loading.
 - **Per-message actions:** For HTML mail, **More email actions** lets you switch between **Show as plain text** and **Show HTML**. The menu also offers **Mark as unread**, **Open entry**, **Download original** (when `Raw EML` is attached), and **Delete this email**.
 - **Thread actions:** In **Threads** mode, actions (archive / **Move to Inbox**, delete, mark read or unread, star or unstar, and tag changes) apply to all emails in the thread within the view’s filter, **including archived ones**. Archiving shows a brief **Undo** button.
-- **Deletion and attachments:** The toolbar asks for confirmation before deleting a thread. Choose **Delete this email** in a message’s menu to delete only that message. Attachment files remain in workspace storage.
+- **Deletion and attachments:** The toolbar asks for confirmation before deleting a thread. Choose **Delete this email** in a message’s menu to delete only that message. Stored files (`Text Body`, `HTML Body`, inline images, attachments, and `Raw EML`) remain in workspace storage.
 - **Subjects and entry titles:** The message list, reading pane, delete confirmations, and **Subject** search read the `Subject` field rather than the entry title. Changing the `Email` tag's title template or editing entry titles in miloa does not affect subject display or **Subject** search.
 - **Search and filters:**
   - Select **Search** or **Filter emails** in the toolbar, or press `/`.
@@ -112,6 +112,8 @@ Shortcuts other than `Esc` are inactive while typing in an input, and all shortc
 
 ### Update the plugin
 
+If your view has a 20- or 21-field mapping, follow the upgrade order below before uploading the plugin.
+
 1. Download the new `email-inbox.miloaplugin` from a published GitHub Release, or pull and rebuild locally:
 
    ```bash
@@ -123,11 +125,12 @@ Shortcuts other than `Esc` are inactive while typing in an input, and all shortc
 2. In miloa, open **Settings > Plugins**, select **Upload plugin**, and upload the new `email-inbox.miloaplugin`. Uploading a package with the same ID (`email-inbox`) replaces it in place while keeping existing views and saved settings.
 3. If the update requests new permissions, miloa prompts you to review them (and shows a **New permissions** badge with **Review** in **Settings > Plugins** and a banner in the view). Review the changes and select **Approve** if you trust them.
 
-If you have an existing Email Inbox view saved with the older 20-field mapping:
+If you have an existing Email Inbox view saved with an older 20- or 21-field mapping:
 
-1. Update the `Email` tag first so it includes `Subject` (see [Update the Worker](worker-setup.md#update-the-worker)).
-2. Create a new Email Inbox view (see [Create and configure an Email Inbox view](#2-create-and-configure-an-email-inbox-view)) to save all 21 field IDs, then delete the old view. Older 20-field view settings are not compatible.
-3. Older entries are not migrated automatically. Entries without a `Subject` value appear as `(No Subject)` and do not match **Subject** search unless their `Subject` field is populated.
+1. First update the `Email` tag (`Text Body`, plus `Subject` if upgrading from 20 fields), upload the 22-field `EMAIL_IDS`, and deploy the updated Worker (see [Update the Worker](worker-setup.md#update-the-worker)).
+2. Upload the updated `email-inbox.miloaplugin` package as above.
+3. Create a new Email Inbox view (see [Create and configure an Email Inbox view](#2-create-and-configure-an-email-inbox-view)) to save all 22 field IDs, then delete the old view. Older 20- or 21-field view settings are invalid because saved ID mappings are validated strictly against all 22 fields.
+4. Migrate legacy entry bodies into `Text Body` (see [Migrate legacy entry bodies](worker-setup.md#migrate-legacy-entry-bodies)). After the plugin update, plain text is unavailable for older emails until migration. HTML emails still render `HTML Body`. Selecting **Show as plain text** displays **No plain text available**. Entries imported before `Subject` existed are not backfilled and continue to appear as `(No Subject)` and will not match **Subject** search unless `Subject` is populated.
 
 ### Stop using the plugin
 

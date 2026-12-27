@@ -1,6 +1,7 @@
 import { readFile, type PluginClient } from '@comnipl/miloa-plugin-sdk';
 import { useFiles, useMiloa } from '@comnipl/miloa-plugin-sdk/react';
-import { Fragment, useEffect, useState } from 'react';
+import { BODY_BYTES } from '@inbox/schema';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { HtmlEmail, imageLimits, type EmailContent, type InlineImage } from './html-email/HtmlEmail';
 import type { Mail } from './data';
 import { single, type Actions } from './actions';
@@ -33,9 +34,7 @@ interface Props {
   shortcut: (key: string) => void;
 }
 
-function PlainText({ body, open }: { body: string; open: (url: string) => void }) {
-  // The Worker quotes punctuation for Markdown storage. Render the original text without interpreting markup.
-  const text = body.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+function PlainText({ text, open }: { text: string; open: (url: string) => void }) {
   const parts = text.split(/(\b(?:https?:\/\/|mailto:|tel:)[^\s<>"。、！？（）［］「」『』【】〈〉《》〔〕]+)/gi);
   return <div className="plain">{parts.map((part, i) => {
     if (i % 2 === 0) return part;
@@ -63,44 +62,55 @@ function PlainText({ body, open }: { body: string; open: (url: string) => void }
   })}</div>;
 }
 
-export function Body({ client, actions, mail, external, plain, showPlain, shortcut }: Props) {
+export function Body(props: Props) {
+  const { mail, actions, plain } = props;
   const { email } = mail;
   const { permissions } = useMiloa();
-  const denied = !!email.htmlBody && !permissions.api.includes('files:read');
-  const html = !plain && !denied && !!email.htmlBody;
-  const [result, setResult] = useState<EmailContent | 'error'>();
+  const opened = useRef(false);
+  const html = !plain && !!email.htmlBody;
+  const file = html ? email.htmlBody : email.textBody;
+  if (!file) return <Status icon="mail" title="No plain text available" />;
+  if (!permissions.api.includes('files:read')) return <Status icon="alert" title="File read permission required"
+    message="Allow this plugin to read files to display the email." />;
+  const key = JSON.stringify([html, file, html && email.inlineAssets]);
+  return <MessageFile key={key} {...props} file={file} html={html} onRead={() => {
+    if (opened.current) return;
+    opened.current = true;
+    if (!email.read) actions.change([single(mail)], { kind: 'read', value: true });
+  }} />;
+}
+
+function MessageFile({ client, actions, mail, external, html, file, onRead, showPlain, shortcut }: Props & {
+  html: boolean; file: string; onRead: () => void;
+}) {
+  const { permissions } = useMiloa();
+  const [result, setResult] = useState<EmailContent | { text: string } | 'error'>();
   const [attempt, retry] = useState(0);
-  const [ready, setReady] = useState(false);
-  const [opened, setOpened] = useState(false);
-  const assets = JSON.stringify(email.inlineAssets);
   useEffect(() => {
-    if (!html) return;
     const controller = new AbortController();
     const { signal } = controller;
     setResult(undefined);
-    setReady(false);
-    content(client, email, signal).then(value => {
+    const load = html ? content(client, mail.email, signal)
+      : readFile(client, file, { signal, maxBytes: BODY_BYTES }).then(async blob => ({ text: await blob.text() }));
+    load.then(value => {
       if (!signal.aborted) setResult(value);
     }, () => { if (!signal.aborted) setResult('error'); });
     return () => controller.abort();
-  }, [client, html, email.htmlBody, assets, attempt]);
+  }, [client, html, file, attempt]);
 
   useEffect(() => {
-    if (opened || (html && !ready)) return;
-    setOpened(true);
-    if (!email.read) actions.change([single(mail)], { kind: 'read', value: true });
-  }, [actions, email.read, html, mail, opened, ready]);
+    if (result && result !== 'error' && 'text' in result && result.text) onRead();
+  }, [result, onRead]);
 
-  if (!html) return <>
-    {denied && <div className="banner">Showing plain text. File read permission is required to show HTML.</div>}
-    <PlainText body={mail.body} open={actions.link} />
-  </>;
-  if (result === 'error') return <Status icon="alert" title="Couldn’t show the HTML version"
-    message="You can try again or read the plain text.">
-    <div className="line"><button className="button" onClick={showPlain}>Show plain text</button>
+  if (result === 'error') return <Status icon="alert"
+    title={html ? 'Couldn’t show the HTML version' : 'Couldn’t load plain text'}>
+    <div className="line">{html && mail.email.textBody &&
+      <button className="button" onClick={showPlain}>Show plain text</button>}
       <button className="button quiet" onClick={() => retry(attempt + 1)}>Try again</button></div>
   </Status>;
   if (!result) return <Status icon="spinner" title="Loading email" />;
+  if ('text' in result) return result.text ? <PlainText text={result.text} open={actions.link} />
+    : <Status icon="mail" title="No plain text available" />;
   const allowed = permissions.external_images?.includes('*');
   return <>
     {external && !allowed && <div className="banner">External images are hidden. Image permission is required.</div>}
@@ -108,7 +118,7 @@ export function Body({ client, actions, mail, external, plain, showPlain, shortc
       <HtmlEmail onShortcut={shortcut} key={mail.id} {...result} externalImages={external && !!allowed}
         onLink={link => 'url' in link ? actions.link(link.url) : actions.notify({ title: 'Unsupported link type' })}
         onStatus={status => {
-          setReady(status === 'ready');
+          if (status === 'ready') onRead();
           if (status === 'error') setResult('error');
         }} />
     </div>

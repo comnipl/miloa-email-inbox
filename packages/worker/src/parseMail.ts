@@ -87,7 +87,7 @@ function asPart(attachment: Attachment): MailPart {
   };
 }
 
-function files(mail: MimeMessage, cids: Set<string>, includeRawEml: boolean) {
+function files(mail: MimeMessage, cids: Set<string>, body: string, includeRawEml: boolean) {
   const attachments: MailPart[] = [];
   const inlineAssets: ParsedMail['inlineAssets'] = [];
   for (const attachment of mail.attachments) {
@@ -101,7 +101,7 @@ function files(mail: MimeMessage, cids: Set<string>, includeRawEml: boolean) {
   }
 
   const count = attachments.length + inlineAssets.length;
-  const slots = FILE_LIMIT - Number(Boolean(mail.html));
+  const slots = FILE_LIMIT - Number(Boolean(mail.html)) - Number(Boolean(body));
   const needsRawEml = includeRawEml || count > slots;
   const available = slots - Number(needsRawEml);
   attachments.splice(available);
@@ -163,7 +163,7 @@ export async function parseMail(raw: ArrayBuffer, options: ParseOptions = {}): P
     mail.html = undefined;
     cids.clear();
   }
-  const { attachments, inlineAssets, needsRawEml, omitted } = files(mail, cids, !!options.includeRawEml || Boolean(warning));
+  const { attachments, inlineAssets, needsRawEml, omitted } = files(mail, cids, body, !!options.includeRawEml || Boolean(warning));
   if (omitted) warnings.push(`File limit of ${FILE_LIMIT} reached. Omitted ${omitted}.`);
 
   const date = new Date(mail.date ?? '');

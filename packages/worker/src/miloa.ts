@@ -153,20 +153,14 @@ export class Miloa {
   }
 
   read(id: string) {
-    return request<{ id: string; revision: string; tag_ids: string[]; field_values: FieldValues }>(
+    return request<{ id: string; tag_ids: string[]; field_values: FieldValues }>(
       'reimport', this.base + '/entries/' + id, { headers: this.headers },
     );
   }
 
-  replaceBody(id: string, revision: string, body: string) {
-    return request('reimport', this.base + '/entries/' + id + '/body', {
-      method: 'PUT', headers: this.headers, body: JSON.stringify({ body, expected_revision: revision }),
-    });
-  }
-
   replaceContentFields(id: string, values: FieldValues) {
     const fields = this.ids.fields;
-    const keys = [fields.snippet, fields.htmlBody, fields.attachments, fields.inlineAssets, fields.rawEml, fields.importWarnings];
+    const keys = [fields.snippet, fields.textBody, fields.htmlBody, fields.attachments, fields.inlineAssets, fields.rawEml, fields.importWarnings];
     const field_values = Object.fromEntries(keys.map(key => [key, values[key] ?? null]));
     return request('reimport', this.base + '/entries/' + id, {
       method: 'PATCH', headers: this.headers, body: JSON.stringify({ field_values }),

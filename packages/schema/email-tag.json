@@ -18,6 +18,7 @@
     "inReplyTo": { "name": "In Reply To", "kind": "text" },
     "references": { "name": "References", "kind": "array", "element": "text" },
     "threadId": { "name": "Thread ID", "kind": "text" },
+    "textBody": { "name": "Text Body", "kind": "file" },
     "htmlBody": { "name": "HTML Body", "kind": "file" },
     "attachments": { "name": "Attachments", "kind": "array", "element": "file" },
     "inlineAssets": {

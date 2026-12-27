@@ -1,4 +1,4 @@
-import { BODY_BYTES, cleanMailText, neutralizeDirectives, SNIPPET_BYTES, truncateUtf8 } from '@inbox/schema';
+import { BODY_BYTES, cleanMailText, excerpt, truncateUtf8 } from '@inbox/schema';
 import { Parser } from 'htmlparser2';
 
 const OMITTED = '\n\n… (Message truncated)';
@@ -76,34 +76,15 @@ function extractHtml(html: string, cids: Set<string>): string {
   return omittedText ? text : text.trimEnd();
 }
 
-function markdown(text: string): string {
-  const safe = neutralizeDirectives(cleanMailText(text.slice(0, BODY_BYTES + 1)))
-    .replace(/[\\`*_{}[\]()<>#+.!|~$=-]/g, '\\$&');
-  if (truncateUtf8(safe, BODY_BYTES) === safe) return safe;
-  let prefix = truncateUtf8(safe, BODY_BYTES - new TextEncoder().encode(OMITTED).length);
-  let end = prefix.length;
-  while (end && prefix[end - 1] === '\\') end--;
-  if ((prefix.length - end) % 2) prefix = prefix.slice(0, -1);
-  return prefix + OMITTED;
-}
-
-function excerpt(text: string): string {
-  let snippet = '';
-  for (const [line] of text.matchAll(/[^\r\n]+/g)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('>')) continue;
-    if (/^(?:On .+ wrote:|.+(?:さん|様)は書きました[:：])$/i.test(trimmed)) continue;
-    if (/^(?:--|-{2,}\s*Original Message\s*-{2,})$/i.test(trimmed)) break;
-    if (snippet) snippet += ' ';
-    snippet += trimmed.slice(0, SNIPPET_BYTES);
-    if (snippet.length >= SNIPPET_BYTES) break;
-  }
-  return truncateUtf8(cleanMailText(snippet), SNIPPET_BYTES);
+function plainBody(text: string): string {
+  const body = cleanMailText(text.slice(0, BODY_BYTES + 1));
+  if (truncateUtf8(body, BODY_BYTES) === body) return body;
+  return truncateUtf8(body, BODY_BYTES - new TextEncoder().encode(OMITTED).length) + OMITTED;
 }
 
 export function mailText(plain = '', html = '') {
   const cids = new Set<string>();
   const extracted = html ? extractHtml(html, cids) : '';
   const text = /[^\s\u200b\u200c\u200d]/u.test(plain) ? plain.trim() : extracted;
-  return { body: markdown(text), snippet: excerpt(text), cids };
+  return { body: plainBody(text), snippet: excerpt(text), cids };
 }
