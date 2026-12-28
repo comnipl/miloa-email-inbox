@@ -246,7 +246,7 @@ Account selection normally uses the SMTP envelope recipient in this order:
 3. `*@domain`
 4. `*`
 
-When the SMTP envelope recipient matches [`forwardingRecipients`](#forwardingrecipients), the Worker first tries to resolve the original address from forwarding headers and falls back to the SMTP envelope recipient if no linked original address matches. If no account matches, the message is still imported with `Account` set to the lowercased SMTP envelope recipient and `Import Warnings` set to `"No account matched the recipient."`
+When the SMTP envelope recipient matches [`forwardingRecipients`](#forwardingrecipients), the Worker first tries to resolve the original address from forwarding headers and falls back to the SMTP envelope recipient if no forwarding candidate matches. If no account matches, the message is still imported with `Account` set to the lowercased SMTP envelope recipient and `Import Warnings` set to `"No account matched the recipient."`
 
 ### `forwardingRecipients`
 
@@ -256,14 +256,16 @@ Optional top-level array of literal email addresses (for example, `["inbox@examp
 - When `forwardingRecipients` is omitted or empty (`[]`), account selection uses only the SMTP envelope recipient, and `FALLBACK_FORWARD_TO` forwards copies on incoming mail as usual (unless `X-Miloa-Inbox-Copy` is already present).
 - For deliveries to a listed forwarding recipient:
   - The Worker walks headers from outermost to innermost, looking for adjacent pairs where `X-Forwarded-To` is immediately followed by `X-Forwarded-For` (`source destination`, with optional angle brackets). Gmail renames an earlier hop's `X-Forwarded-For` to `X-X-Forwarded-For` when it forwards a message again, so the Worker accepts that name too. It continues while both `X-Forwarded-To` and the `X-Forwarded-For` destination match the current target (the SMTP envelope recipient on the outermost hop, then the previous hop's `source` on each inner hop) without stripping `+detail`.
-  - Tracing stops at the first missing, non-adjacent, malformed, or mismatched hop (or an orphan `X-Forwarded-For`). Headers inside that break, as well as `To`, `Cc`, and `Received`, are ignored.
-  - The linked `source` addresses are looked up in `accounts[].recipients` from innermost to outermost, using the normal order above without the `*` pattern. The first match wins, so mail that someone else forwards to one of your addresses stays in that address's account. Give each of your original addresses an exact or `*@domain` pattern: an address covered only by `*` gets different accounts when forwarded and when delivered directly, which creates two entries. If none match (or no valid hop is found), resolution falls back to matching the SMTP envelope recipient in `accounts[].recipients`.
+  - Tracing stops at the first missing, non-adjacent, malformed, or mismatched hop (or an orphan `X-Forwarded-For`). In that case, headers inside the break are ignored and `Resent-From` is not used.
+  - If tracing finishes without a break, the Worker considers `Resent-From` headers after the last linked pair. If there are no `X-Forwarded-*` headers, it considers all `Resent-From` headers. Each must contain one address (`addr`, `<addr>`, or `Name <addr>`). The Worker accepts quoted display names and skips malformed values and address lists.
+  - `To`, `Cc`, `Received`, and `Return-Path` are not used for forwarding resolution.
+  - The Worker checks `Resent-From` addresses first, then linked `source` addresses. It checks each group from innermost to outermost against `accounts[].recipients`, using the normal order above without the bare `*` pattern. The first match wins. Give each of your original addresses an exact or `*@domain` pattern: an address covered only by `*` gets different accounts when forwarded and when delivered directly, which creates two entries. If no candidate matches, resolution falls back to matching the SMTP envelope recipient in `accounts[].recipients`.
   - No `FALLBACK_FORWARD_TO` copy is sent.
 - In `accounts[].recipients`, assign accounts for:
   1. Each original address (for example, `contact@example.com`),
   2. The forwarding source mailbox (for example, `me@gmail.example`), and
   3. The forwarding recipient itself (for example, `inbox@example.com`) as a fallback when forwarding headers are absent or unrecognized.
-- **Limitations:** Senders can also write these forwarding headers, so never rely on them for sender authentication or identity verification. The format above was checked on mail forwarded by Cloudflare Email Routing and then Gmail. Other providers have not been verified. Inspect real raw messages in your environment before relying on forwarding resolution.
+- **Limitations:** Senders can also set `X-Forwarded-*` and `Resent-From` headers, so never rely on them for sender verification or authentication. Verified forwarding paths are Cloudflare Email Routing → Gmail → Worker (`X-Forwarded-To` / `X-Forwarded-For` / `X-X-Forwarded-For`) and Microsoft 365 → Gmail → Worker (where `Resent-From: <addr>` was observed). Direct forwarding from Microsoft 365 to the Worker has not been verified with real mail, nor have other providers. Inspect real raw messages in your environment before relying on forwarding resolution.
 
 ### `rules`
 
@@ -533,7 +535,7 @@ Example delivery path for one address:
 #### Deduplication limits and recovery
 
 - **How duplicates are detected:** The ledger treats two deliveries as duplicates when `Account`, `Message-ID`, `From` address (case-insensitive), and `Date` (sent timestamp) all match.
-- **Known edge cases:** Depending on the delivery path, a message addressed to multiple recipients may arrive as separate per-address deliveries or combined into a single delivery. If a relay adds a missing `Message-ID` on one path, or alters `Message-ID`, `From`, `Date`, or forwarding headers, the Worker may create two entries instead of deduplicating or assign a different `Account`.
+- **Known edge cases:** Depending on the delivery path, a message addressed to multiple recipients may arrive as separate per-address deliveries or combined into a single delivery. If a relay adds a missing `Message-ID` on one path, or alters `Message-ID`, `From`, `Date`, or forwarding headers, the Worker may create two entries instead of deduplicating or assign a different `Account`. Even if the headers stay unchanged, a forwarded copy creates a separate entry if `Resent-From` selects a different `Account` from the direct delivery.
 - **Failed first arrival:** If the first arrival fails after being identified in the ledger, a later arrival of the same message is recorded as `duplicate` and does not create an entry on its own. Recover the failed first message with `POST /retry` (or `POST /retry?id=<id>`).
 
 #### Roll back

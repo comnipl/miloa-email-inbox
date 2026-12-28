@@ -617,6 +617,7 @@ const forwarding = {
 const outer = 'X-Forwarded-To: Inbox@Example.com\r\nX-Forwarded-For: me@gmail.example inbox@example.com\r\n';
 const inner = 'X-Forwarded-To: me@gmail.example\r\nX-X-Forwarded-For: <Contact@example.com>\r\n <me@gmail.example>\r\n';
 const trace = outer + 'Received: by mx.example.com\r\n' + inner;
+const resent = 'Resent-From: <contact@example.com>\r\n';
 const original = 'From: sender@example.org\r\nMessage-ID: <A@example.org>\r\nDate: 12 Mar 2025 10:00:00 +0000\r\n\r\nHello';
 
 for (const first of ['direct', 'forwarded']) {
@@ -673,6 +674,31 @@ test('a forwarded parent keeps its account and thread through reimport and a dir
 });
 
 test.each([
+  ['Microsoft 365 via Gmail', relay,
+    'Received: from mail.gmail.example by mx.example.com\r\n' + outer +
+    'Delivered-To: me@gmail.example\r\nReceived: by mail.gmail.example\r\n' +
+    'Return-Path: <contact+SRS=abc@example.com>\r\nReceived: from outbound.school.example\r\n' +
+    'ARC-Seal: i=1\r\nDKIM-Signature: v=1\r\n' + resent +
+    'Received: by mx.school.example\r\nTo: contact@example.com\r\n', 'Contact'],
+  ['a direct resend', relay, resent, 'Contact'],
+  ['a bare resend address', relay, 'Resent-From: Contact@example.com\r\n', 'Contact'],
+  ['a display name', relay, 'Resent-From: School Office <contact@example.com>\r\n', 'Contact'],
+  ['a quoted name', relay, 'Resent-From: "Office, School" <contact@example.com>\r\n', 'Contact'],
+  ['multiple resends', relay, resent + 'Resent-From: me@gmail.example\r\n', 'Mailbox'],
+  ['an unknown inner resend', relay, resent + 'Resent-From: other@example.com\r\n', 'Contact'],
+  ['an unknown resend after Gmail', relay, outer + 'Resent-From: other@example.com\r\n', 'Mailbox'],
+  ['a resend outside the last pair', relay, resent + outer, 'Mailbox'],
+  ['a resend after two pairs', relay, trace + 'Resent-From: me@gmail.example\r\n', 'Mailbox'],
+  ['a resend between pairs', relay, outer + 'Resent-From: me@gmail.example\r\n' + inner, 'Contact'],
+  ['a missing record before a resend', relay, outer + 'X-Forwarded-To: me@gmail.example\r\n' + resent, 'Mailbox'],
+  ['a mismatched hop before a resend', relay, outer + outer + resent, 'Mailbox'],
+  ['a malformed hop before a resend', relay, outer.replace('me@', 'bad me@') + resent, 'Relay'],
+  ['an orphan before a resend', relay, 'X-X-Forwarded-For: me@gmail.example inbox@example.com\r\n' + resent, 'Relay'],
+  ['a break after a resend', relay, outer + resent + outer, 'Mailbox'],
+  ['multiple resend addresses', relay, 'Resent-From: other@example.com, Contact <contact@example.com>\r\n', 'Relay'],
+  ['a malformed resend', relay, 'Resent-From: <contact@example.com> extra\r\n', 'Relay'],
+  ['an unrelated envelope', mailbox, resent, 'Mailbox'],
+  ['unrelated headers', relay, 'Return-Path: <contact@example.com>\r\nReceived: for <contact@example.com>\r\n', 'Relay'],
   ['one hop', relay, outer, 'Mailbox'],
   ['an inner record that kept its name', relay, trace.replace('X-X-', 'X-'), 'Contact'],
   ['renamed orphan record', relay, outer + 'X-X-Forwarded-For: contact@example.com me@gmail.example\r\n' + inner, 'Mailbox'],
@@ -695,12 +721,27 @@ test.each([
   expect(email().account).toBe(expected);
 });
 
+test.each([
+  ['user@例え.example', 'School'],
+  ['user@-invalid.例え.example', 'Relay'],
+  ['user..name@例え.example', 'Relay'],
+])('validates a resend address before domain matching (%s)', async (address, expected) => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  settings.INBOX_CONFIG = {
+    ...forwarding,
+    accounts: [...forwarding.accounts, { name: 'School', address: 'user@例え.example', recipients: ['*@例え.example', '*@-invalid.例え.example'] }],
+  };
+  await receive('mail', relay, 'Resent-From: <' + address + '>\r\n' + original);
+  await run();
+  expect(email().account).toBe(expected);
+});
+
 test('a catch-all account does not claim an unknown forwarder', async () => {
   vi.mocked(parseMail).mockImplementation(parseReal);
   settings.INBOX_CONFIG = {
     ...forwarding, accounts: [...forwarding.accounts, { name: 'Other', address: 'other@example.com', recipients: ['*'] }],
   };
-  await receive('mail', relay, trace.replace('Contact@', 'Friend@') + original);
+  await receive('mail', relay, trace.replace('Contact@', 'Friend@') + 'Resent-From: other@school.example\r\n' + original);
   await run();
   expect(email().account).toBe('Mailbox');
 });
