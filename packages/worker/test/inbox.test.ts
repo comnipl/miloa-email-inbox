@@ -688,6 +688,7 @@ test.each([
   ['an unknown inner resend', relay, resent + 'Resent-From: other@example.com\r\n', 'Contact'],
   ['an unknown resend after Gmail', relay, outer + 'Resent-From: other@example.com\r\n', 'Mailbox'],
   ['a resend outside the last pair', relay, resent + outer, 'Mailbox'],
+  ['a resend after two pairs', relay, trace + 'Resent-From: me@gmail.example\r\n', 'Mailbox'],
   ['a resend between pairs', relay, outer + 'Resent-From: me@gmail.example\r\n' + inner, 'Contact'],
   ['a missing record before a resend', relay, outer + 'X-Forwarded-To: me@gmail.example\r\n' + resent, 'Mailbox'],
   ['a mismatched hop before a resend', relay, outer + outer + resent, 'Mailbox'],
@@ -716,6 +717,21 @@ test.each([
   vi.mocked(parseMail).mockImplementation(parseReal);
   settings.INBOX_CONFIG = forwarding;
   await receive('mail', to, headers + original);
+  await run();
+  expect(email().account).toBe(expected);
+});
+
+test.each([
+  ['user@例え.example', 'School'],
+  ['user@-invalid.例え.example', 'Relay'],
+  ['user..name@例え.example', 'Relay'],
+])('validates a resend address before domain matching (%s)', async (address, expected) => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  settings.INBOX_CONFIG = {
+    ...forwarding,
+    accounts: [...forwarding.accounts, { name: 'School', address: 'user@例え.example', recipients: ['*@例え.example', '*@-invalid.例え.example'] }],
+  };
+  await receive('mail', relay, 'Resent-From: <' + address + '>\r\n' + original);
   await run();
   expect(email().account).toBe(expected);
 });

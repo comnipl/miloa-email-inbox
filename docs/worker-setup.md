@@ -246,7 +246,7 @@ Account selection normally uses the SMTP envelope recipient in this order:
 3. `*@domain`
 4. `*`
 
-When the SMTP envelope recipient matches [`forwardingRecipients`](#forwardingrecipients), the Worker first tries to resolve the original address from forwarding headers and falls back to the SMTP envelope recipient if no linked original address matches. If no account matches, the message is still imported with `Account` set to the lowercased SMTP envelope recipient and `Import Warnings` set to `"No account matched the recipient."`
+When the SMTP envelope recipient matches [`forwardingRecipients`](#forwardingrecipients), the Worker first tries to resolve the original address from forwarding headers and falls back to the SMTP envelope recipient if no forwarding candidate matches. If no account matches, the message is still imported with `Account` set to the lowercased SMTP envelope recipient and `Import Warnings` set to `"No account matched the recipient."`
 
 ### `forwardingRecipients`
 
@@ -535,7 +535,7 @@ Example delivery path for one address:
 #### Deduplication limits and recovery
 
 - **How duplicates are detected:** The ledger treats two deliveries as duplicates when `Account`, `Message-ID`, `From` address (case-insensitive), and `Date` (sent timestamp) all match.
-- **Known edge cases:** Depending on the delivery path, a message addressed to multiple recipients may arrive as separate per-address deliveries or combined into a single delivery. If a relay adds a missing `Message-ID` on one path, or alters `Message-ID`, `From`, `Date`, or forwarding headers, the Worker may create two entries instead of deduplicating or assign a different `Account`.
+- **Known edge cases:** Depending on the delivery path, a message addressed to multiple recipients may arrive as separate per-address deliveries or combined into a single delivery. If a relay adds a missing `Message-ID` on one path, or alters `Message-ID`, `From`, `Date`, or forwarding headers, the Worker may create two entries instead of deduplicating or assign a different `Account`. Even if the headers stay unchanged, a forwarded copy creates a separate entry if `Resent-From` selects a different `Account` from the direct delivery.
 - **Failed first arrival:** If the first arrival fails after being identified in the ledger, a later arrival of the same message is recorded as `duplicate` and does not create an entry on its own. Recover the failed first message with `POST /retry` (or `POST /retry?id=<id>`).
 
 #### Roll back

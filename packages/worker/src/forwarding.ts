@@ -18,7 +18,9 @@ function resentFrom(value: string) {
   const [local, domain] = address.split('@');
   if (!local || !domain || /["():\\[\]]/.test(address)) return undefined;
   if (local.split('.').includes('')) return undefined;
-  if (!domain.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label))) return undefined;
+  for (const label of domain.split('.')) {
+    if (!/^[\p{L}\p{Nd}][\p{L}\p{M}\p{Nd}-]*$/u.test(label) || label.endsWith('-')) return undefined;
+  }
   return address;
 }
 
