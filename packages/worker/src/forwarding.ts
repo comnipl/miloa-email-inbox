@@ -10,25 +10,45 @@ function mailbox(value: string) {
   return /^[^@*<>,;\s]+@[^@*<>,;\s]+$/.test(address) ? address.toLowerCase() : undefined;
 }
 
+function resentFrom(value: string) {
+  const trimmed = value.trim();
+  const named = /^(?:"(?:[^"\\]|\\.)*"\s*|[^"@<>,;:()\\[\]]+)?<([^<>]+)>$/.exec(trimmed);
+  const address = mailbox(named?.[1]?.trim() ?? trimmed);
+  if (!address) return undefined;
+  const [local, domain] = address.split('@');
+  if (!local || !domain || /["():\\[\]]/.test(address)) return undefined;
+  if (local.split('.').includes('')) return undefined;
+  if (!domain.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label))) return undefined;
+  return address;
+}
+
 // Gmail renames an earlier hop's X-Forwarded-For to X-X-Forwarded-For when it forwards the message again.
 const forwardedFor = /^(?:x-)+forwarded-for$/;
 
 function forwardingSources(headers: Header[], recipient: string) {
   const sources: string[] = [];
+  let innerStart = 0;
   let destination = recipient.trim().toLowerCase();
   for (let i = 0; i < headers.length; i++) {
     const header = headers[i]!;
-    if (forwardedFor.test(header.key)) break;
+    if (forwardedFor.test(header.key)) return sources;
     if (header.key !== 'x-forwarded-to') continue;
-    if (mailbox(header.value.trim()) !== destination) break;
+    if (mailbox(header.value.trim()) !== destination) return sources;
     const record = headers[++i];
-    if (!record || !forwardedFor.test(record.key)) break;
+    if (!record || !forwardedFor.test(record.key)) return sources;
     const parts = record.value.trim().split(/[ \t]+/, 3);
-    if (parts.length !== 2 || mailbox(parts[1]!) !== destination) break;
+    if (parts.length !== 2 || mailbox(parts[1]!) !== destination) return sources;
     const source = mailbox(parts[0]!);
-    if (!source) break;
+    if (!source) return sources;
     sources.push(source);
     destination = source;
+    innerStart = i + 1;
+  }
+  for (let i = innerStart; i < headers.length; i++) {
+    const header = headers[i]!;
+    if (header.key !== 'resent-from') continue;
+    const source = resentFrom(header.value);
+    if (source) sources.push(source);
   }
   return sources;
 }
