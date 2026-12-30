@@ -35,7 +35,8 @@ async function main() {
   try {
     args = options();
   } catch {
-    throw new ImportError('Usage: pnpm import-mail --mailbox ADDRESS (--status | --outlook | FILE... [--sent] [--label KEY=NAME]) [--state source|archived|rules] [--apply]');
+    throw new ImportError('Usage: pnpm import-mail --mailbox ADDRESS [--state source|archived|rules] ' +
+      '(--status [--outlook] | (--outlook | FILE... [--sent] [--label KEY=NAME]) [--apply])');
   }
   const { paths, mailbox, apply, status, state, sent, map } = args;
   const { WORKER_URL, ADMIN_TOKEN } = process.env;
@@ -50,7 +51,7 @@ async function main() {
   let invalid = false;
   let unknown = false;
   async function* source(inspect: boolean) {
-    if (messages) yield* messages.values();
+    if (messages) yield* messages;
     for (const [index, path] of paths.entries()) {
       const counts = scanCounts();
       try {

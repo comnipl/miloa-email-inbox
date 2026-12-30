@@ -144,7 +144,7 @@ pnpm import-mail --outlook --mailbox inbox@example.com
 3. The CLI calls [`GET /v1.0/me`](https://learn.microsoft.com/en-us/graph/api/user-get) and compares `mail` (falling back to `userPrincipalName` if `mail` is empty) against `--mailbox` without regard to case. If they do not match, it stops before calling the Worker.
 4. Without `--apply`, the CLI makes no writes and prints one summary JSON line (no per-file lines). The CLI skips MIME downloads during preview and for keys already in the Worker ledger. `preview.bytes` is `"unknown"` for a nonempty selection and `0` for an empty selection.
 
-`--state` (`source`, `archived`, or `rules`) and `--status` work the same as for `.mbox`. `--status` queries only the Worker and requires neither `OUTLOOK_CLIENT_ID` nor Microsoft sign-in.
+`--state` (`source`, `archived`, or `rules`) works the same as for `.mbox`. With or without `--outlook`, `--status` queries only the Worker and requires neither `OUTLOOK_CLIENT_ID` nor Microsoft sign-in. Run it separately from `--apply`.
 
 ### Folders, states, and delta scanning
 
@@ -158,7 +158,7 @@ The CLI traverses visible folders and their children. It uses [well-known folder
 | `flag.flagStatus` | Only `flagged` counts as starred. |
 | `receivedDateTime` | Original receipt time. |
 
-Every Graph request asks for [immutable IDs](https://learn.microsoft.com/en-us/graph/outlook-immutable-id). The CLI follows [delta pages](https://learn.microsoft.com/en-us/graph/api/message-delta) for each included folder, then checks each folder for changes once more. It keeps the message list in memory. [Graph can delay changes](https://learn.microsoft.com/en-us/graph/delta-query-overview). Rerun the command to pick up late arrivals and moves.
+Every Graph request asks for [immutable IDs](https://learn.microsoft.com/en-us/graph/outlook-immutable-id). The CLI follows [delta pages](https://learn.microsoft.com/en-us/graph/api/message-delta) for each included folder, then checks each folder for changes once more. It merges partial updates into the message list in memory. If metadata is missing or a message disappeared from a folder, the CLI looks up the message by ID to check its current folder and state. [Graph can delay changes](https://learn.microsoft.com/en-us/graph/delta-query-overview). Rerun the command to pick up late arrivals and moves.
 
 During `--apply`, the CLI checks the parent folder and draft status again before [downloading MIME](https://learn.microsoft.com/en-us/graph/api/message-get) for a new message. If either changed, it counts the message as failed and continues. Downloads over 25 MiB are skipped and counted in `upload.oversized`.
 

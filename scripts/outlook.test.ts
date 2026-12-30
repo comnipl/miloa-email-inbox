@@ -59,9 +59,11 @@ function service() {
   const originals: string[] = [];
   const forms: URLSearchParams[] = [];
   const config = {
-    mail: mailbox.toUpperCase(), pending: ['authorization_pending'], moved: false,
+    mail: mailbox.toUpperCase(), pending: ['authorization_pending'], moved: false, lateMove: false,
     next: graph + '/page?opaque=2', oversized: false, stop: false, deleted: false,
     responses: [] as Response[], refreshFailed: false, peak: 0, elapsed: 0,
+    interval: 3, pollElapsed: 0, changes: [] as unknown[], lookup: new Map<string, unknown>(),
+    profile: undefined as Response | undefined,
   };
   let active = 0;
   async function respond(req: Request) {
@@ -71,9 +73,10 @@ function service() {
       forms.push(form);
       if (url.endsWith('/devicecode')) return Response.json({
         device_code: 'secret-device', verification_uri: 'https://signin.example.com', user_code: 'ABC123',
-        expires_in: 900, interval: 3, message: 'secret',
+        expires_in: 900, interval: config.interval, message: 'secret',
       });
       const pending = config.pending.shift();
+      if (config.pollElapsed) vi.spyOn(Date, 'now').mockReturnValue(Date.now() + config.pollElapsed);
       if (pending) return error(400, pending);
       const refreshing = form.has('refresh_token');
       if (refreshing && config.refreshFailed) return error(400, 'invalid_grant');
@@ -96,7 +99,7 @@ function service() {
       return Response.json({ accepted: true });
     }
     if (url === worker + '/status') return Response.json({ imports: [], importUntil: null });
-    if (url === graph + '?$select=mail,userPrincipalName') return Response.json({ mail: config.mail });
+    if (url === graph + '?$select=mail,userPrincipalName') return config.profile ?? Response.json({ mail: config.mail });
     const path = url.split('?')[0]!;
     const name = path.split('/').at(-1)!;
     if (known.includes(name)) return Response.json(folder('id-' + name));
@@ -124,9 +127,13 @@ function service() {
       value: [message('a', 'complete'), message('removed')], '@odata.deltaLink': graph + '/changes/id-inbox',
     });
     if (path.startsWith(graph + '/changes/')) {
-      const value = name === 'id-inbox' ? [{ id: 'removed', '@removed': {} }] :
+      const value = name === 'id-inbox' ? [{ id: 'removed', '@removed': {} }, ...config.changes] :
         name === 'child' ? [message('moved')] : name === 'archive' ? [{ id: 'moved', '@removed': {} }] : [];
+      if (config.lateMove && name === 'sent-child') value.push({ id: 'sent', '@removed': {} });
       return Response.json({ value, '@odata.deltaLink': url });
+    }
+    if (path.startsWith(graph + '/messages/')) {
+      return config.lookup.has(name) ? Response.json(config.lookup.get(name)) : error(404);
     }
     if (url.endsWith('?$select=parentFolderId,isDraft')) {
       return Response.json({ parentFolderId: config.deleted && name === 'A' ? 'id-deleteditems' : id, isDraft: false });
@@ -265,7 +272,67 @@ test('status needs only the Worker and mbox options cannot be combined with Outl
   const { requests } = service();
   vi.stubEnv('OUTLOOK_CLIENT_ID', undefined);
   expect((await cli('--status')).code).toBe(0);
+  expect((await cli('--status', '--apply')).stderr).toContain('Usage');
   for (const arg of ['--sent', 'file.mbox', '--label=sent=Sent']) expect((await cli(arg)).stderr).toContain('Usage');
   expect((await cli()).stderr).toContain('OUTLOOK_CLIENT_ID');
   expect(requests.map(req => req.url)).toEqual([worker + '/status']);
+});
+
+test('merges partial changes and resolves missing metadata without downloading MIME during preview', async () => {
+  const { config, downloads, requests } = service();
+  config.changes.push({ id: 'A', isRead: true }, { id: 'a', flag: { flagStatus: 'flagged' } },
+    { id: 'new', isRead: true }, { id: 'draft', isRead: true }, { id: 'gone', isRead: true });
+  config.lookup.set('new', { ...message('new'), parentFolderId: 'archive', isRead: true });
+  config.lookup.set('draft', { ...message('draft'), parentFolderId: 'archive', isDraft: true });
+  const result = await cli();
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.stdout).preview).toMatchObject({
+    total: 5, sourceFlags: { archived: 3, starred: 3, unread: 3 },
+  });
+  expect(requests.some(req => req.url.startsWith(graph + '/messages/A?'))).toBe(false);
+  expect(downloads()).toHaveLength(0);
+});
+
+test('resolves moves into already scanned folders and ignores moves into excluded folders', async () => {
+  const { config, downloads, sent } = service();
+  config.lateMove = true;
+  config.lookup.set('sent', { ...message('sent'), parentFolderId: 'id-inbox' });
+  config.changes.push({ id: 'a', '@removed': { reason: 'deleted' } });
+  config.lookup.set('a', { ...message('a'), parentFolderId: 'id-junkemail' });
+  expect((await cli('--apply')).code).toBe(0);
+  expect(downloads().some(req => req.url.endsWith('/id-inbox/messages/sent/$value'))).toBe(true);
+  expect(downloads().some(req => req.url.endsWith('/a/$value'))).toBe(false);
+  expect(sent.map(item => item.direction)).toEqual(['Inbound', 'Inbound', 'Inbound']);
+});
+
+test('reports invalid Graph metadata, links and JSON without blaming the Worker', async () => {
+  vi.stubEnv('WORKER_URL', undefined);
+  vi.stubEnv('ADMIN_TOKEN', undefined);
+  const { config } = service();
+  config.changes.push({ ...message('A'), receivedDateTime: null });
+  expect((await cli()).stderr).toContain('Microsoft Graph');
+  config.changes.length = 0;
+  config.next = '/relative';
+  expect((await cli()).stderr).toContain('Microsoft Graph');
+  config.profile = new Response('private text');
+  expect((await cli()).stderr).toContain('Microsoft Graph');
+});
+
+test('rejects zero polling intervals and stops immediately after a delayed pending response', async () => {
+  const { config } = service();
+  config.interval = 0;
+  expect((await cli()).stderr).toContain('sign-in failed');
+  expect(setTimeout).not.toHaveBeenCalled();
+  config.interval = 3;
+  config.pollElapsed = 901_000;
+  expect((await cli()).stderr).toContain('expired');
+  expect(vi.mocked(setTimeout).mock.calls).toEqual([[3000]]);
+});
+
+test('refreshing after a 401 preserves all three throttling retries', async () => {
+  const { config, sent } = service();
+  config.responses.push(error(401), error(503), error(429), error(503));
+  expect((await cli('--apply')).code).toBe(0);
+  expect(vi.mocked(setTimeout).mock.calls.slice(-3)).toEqual([[1000], [2000], [4000]]);
+  expect(sent).toHaveLength(4);
 });

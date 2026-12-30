@@ -8,6 +8,11 @@ const failed = 'Microsoft sign-in failed. Check the app, tenant and consent, the
 type Tokens = { access_token: string; refresh_token?: string; expires_in: number; error?: string };
 type Device = { device_code: string; user_code: string; verification_uri: string; expires_in: number; interval?: number };
 
+function milliseconds(seconds: number) {
+  if (!Number.isInteger(seconds) || seconds <= 0 || seconds * 1000 > 2_147_483_647) throw new ConfigurationError(failed);
+  return seconds * 1000;
+}
+
 export async function signIn() {
   const { OUTLOOK_CLIENT_ID: client, OUTLOOK_TENANT: tenant = 'common' } = process.env;
   if (!client || !/^[a-z0-9][a-z0-9.-]*$/i.test(tenant)) {
@@ -21,7 +26,7 @@ export async function signIn() {
         redirect: 'error', signal: AbortSignal.timeout(30_000),
       });
       const data = await response.json();
-      if (response.ok || (endpoint === 'token' && typeof data.error === 'string')) return data;
+      if (data && (response.ok || (endpoint === 'token' && typeof data.error === 'string'))) return data;
     } catch {
       throw new ConfigurationError('Cannot reach Microsoft sign-in. Check the connection and try again.');
     }
@@ -30,21 +35,27 @@ export async function signIn() {
 
   const start = Date.now();
   const device = await post<Device>('devicecode', { scope });
-  if (!device.device_code || !device.user_code || !device.verification_uri?.startsWith('https://') ||
-      !Number.isFinite(device.expires_in) || device.expires_in <= 0) {
+  if (typeof device.device_code !== 'string' || !device.device_code || typeof device.user_code !== 'string' ||
+      !device.user_code || typeof device.verification_uri !== 'string' || !device.verification_uri.startsWith('https://')) {
     throw new ConfigurationError(failed);
   }
+  const deadline = start + milliseconds(device.expires_in);
+  let interval = milliseconds(device.interval === undefined ? 5 : device.interval);
   console.error(`Open ${device.verification_uri} and enter ${device.user_code}. Waiting for Microsoft sign-in.`);
-  const deadline = start + device.expires_in * 1000;
-  let interval = (device.interval ?? 5) * 1000;
-  function credentials(tokens: Tokens, refresh = tokens.refresh_token) {
-    if (!tokens.access_token || !(tokens.expires_in > 0) || !refresh) throw new ConfigurationError(failed);
-    return { access: tokens.access_token, refresh, expires: Date.now() + tokens.expires_in * 1000 };
+
+  function credentials(tokens: Tokens, previous?: string) {
+    const refresh = tokens.refresh_token ?? previous;
+    if (typeof tokens.access_token !== 'string' || !tokens.access_token || typeof refresh !== 'string' || !refresh) {
+      throw new ConfigurationError(failed);
+    }
+    return { access: tokens.access_token, refresh, expires: Date.now() + milliseconds(tokens.expires_in) };
   }
 
   let current: ReturnType<typeof credentials>;
   for (;;) {
-    await setTimeout(Math.min(interval, deadline - Date.now()));
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new ConfigurationError(expired);
+    await setTimeout(Math.min(interval, remaining));
     if (Date.now() >= deadline) throw new ConfigurationError(expired);
     const result = await post<Tokens>('token', {
       grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: device.device_code,
@@ -65,7 +76,7 @@ export async function signIn() {
   return async (force = false) => {
     if (force || Date.now() >= current.expires - 30_000) {
       const result = await post<Tokens>('token', { grant_type: 'refresh_token', refresh_token: current.refresh, scope });
-      current = credentials(result, result.refresh_token ?? current.refresh);
+      current = credentials(result, current.refresh);
     }
     return current.access;
   };
