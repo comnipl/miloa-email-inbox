@@ -172,7 +172,7 @@ test('previews only metadata, follows opaque links and prunes excluded folders b
   expect(downloads()).toHaveLength(0);
   expect(requests.filter(r => r.url.startsWith(worker)).map(r => r.url)).toEqual([worker + '/import/check']);
   for (const req of requests.filter(r => r.url.startsWith(graph))) {
-    expect(req.headers.get('Prefer')).toContain('IdType="ImmutableId"');
+    expect(req.headers.get('Prefer')).toBe('IdType="ImmutableId", odata.maxpagesize=100');
     expect(req.url).not.toMatch(/id-(junkemail|deleteditems|outbox|drafts|conversationhistory|searchfolders)\//);
   }
 });

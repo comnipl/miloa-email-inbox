@@ -18,7 +18,7 @@ async function connect() {
     let retries = 0;
     for (;;) {
       const response = await fetch(url, {
-        headers: { Authorization: 'Bearer ' + access, Prefer: 'IdType="ImmutableId"' },
+        headers: { Authorization: 'Bearer ' + access, Prefer: 'IdType="ImmutableId", odata.maxpagesize=100' },
         redirect: 'error', signal: AbortSignal.timeout(120_000),
       }).catch(() => { throw new ImportError('Microsoft Graph request failed. Check the connection and try again.'); });
       if (response.ok || (optional && response.status === 404)) return response;
