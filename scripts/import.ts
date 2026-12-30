@@ -7,7 +7,7 @@ import {
 
 export type SourceMail = {
   id: string;
-  raw: Buffer;
+  raw: Buffer | (() => Promise<Buffer | 'oversized'>);
   receivedAt: number;
   direction: ImportMetadata['direction'];
   flags: Exclude<ImportMetadata['state'], 'rules'>;
@@ -25,7 +25,12 @@ function metadata(mail: SourceMail, mailbox: string, state: State): ImportMetada
 }
 
 export class ImportError extends Error {}
-class ConfigurationError extends ImportError {}
+export class ConfigurationError extends ImportError {}
+
+export function retryDelay(response?: Response) {
+  const after = response?.headers.get('Retry-After') ?? '';
+  return /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+}
 
 export function worker(url: string, token: string) {
   const base = new URL(url);
@@ -55,8 +60,7 @@ export function worker(url: string, token: string) {
       const status = response?.status;
       if (status === 401) throw new ConfigurationError('HTTP 401. Check ADMIN_TOKEN.');
       if (status === 404) throw new ConfigurationError('HTTP 404. Check WORKER_URL, set ADMIN_TOKEN and update the Worker.');
-      const after = response?.headers.get('Retry-After') ?? '';
-      const delay = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+      const delay = retryDelay(response);
       if (sample && Number.isFinite(delay)) nextStatus = Math.max(nextStatus, Date.now() + delay);
       if (sample || attempt === 3 || (status && status !== 429 && status < 500) || delay > 2_147_483_647) {
         throw new ImportError(status ? 'HTTP ' + status : 'Worker request failed');
@@ -98,19 +102,21 @@ async function* batches(source: AsyncIterable<SourceMail>, mailbox: string, stat
   let batch: { mail: SourceMail; meta: ImportMetadata }[] = [];
   let size = 0;
   for await (const mail of source) {
-    if (batch.length && (batch.length === MAX_IMPORT_KEYS || size + mail.raw.length > MAX_IMPORT_BYTES)) {
+    const bytes = Buffer.isBuffer(mail.raw) ? mail.raw.length : 0;
+    if (batch.length && (batch.length === MAX_IMPORT_KEYS || size + bytes > MAX_IMPORT_BYTES)) {
       yield batch;
       size = 0;
       batch = [];
     }
     batch.push({ mail, meta: metadata(mail, mailbox, state) });
-    size += mail.raw.length;
+    size += bytes;
   }
   if (batch.length) yield batch;
 }
 
 export async function preview(source: AsyncIterable<SourceMail>, mailbox: string, client?: Worker) {
-  const counts = { total: 0, bytes: 0, inbound: 0, outbound: 0, sourceFlags: { unread: 0, starred: 0, archived: 0 } };
+  const counts = { total: 0, bytes: 0 as number | 'unknown', inbound: 0, outbound: 0,
+    sourceFlags: { unread: 0, starred: 0, archived: 0 } };
   let first = Infinity;
   let last = -Infinity;
   let existing = 0;
@@ -119,7 +125,7 @@ export async function preview(source: AsyncIterable<SourceMail>, mailbox: string
     for (const { mail, meta } of batch) {
       if (found?.has(meta.key)) existing++;
       counts.total++;
-      counts.bytes += mail.raw.length;
+      if (typeof counts.bytes === 'number') counts.bytes = Buffer.isBuffer(mail.raw) ? counts.bytes + mail.raw.length : 'unknown';
       if (mail.direction === 'Inbound') counts.inbound++;
       else counts.outbound++;
       if (!mail.flags.read) counts.sourceFlags.unread++;
@@ -143,6 +149,7 @@ function eta(elapsed: number, completed: number, remaining: number) {
 export async function submit(source: AsyncIterable<SourceMail>, mailbox: string, state: State, client: Worker,
   total: number, report: (line: string, final: boolean) => void) {
   const upload = { sent: 0, existing: 0, failed: 0 };
+  let oversized = 0;
   let uploadTime = 0;
   let lastReport = Date.now();
   let lastStatus = lastReport;
@@ -167,9 +174,10 @@ export async function submit(source: AsyncIterable<SourceMail>, mailbox: string,
     }
     if (!final && Date.now() - lastReport < (process.stdout.isTTY ? 250 : 10_000)) return;
     lastReport = Date.now();
-    const attempted = upload.sent + upload.failed;
+    const attempted = upload.sent + upload.failed + oversized;
     report(JSON.stringify({
-      upload: { ...upload, total, etaSeconds: eta(uploadTime, attempted, total - attempted - upload.existing) },
+      upload: { ...upload, oversized: oversized || undefined, total,
+        etaSeconds: eta(uploadTime, attempted, total - attempted - upload.existing) },
       registration: registration && { ...registration, sampledAt: lastStatus, etaSeconds: registrationEta },
     }), final);
   }
@@ -181,9 +189,13 @@ export async function submit(source: AsyncIterable<SourceMail>, mailbox: string,
       else {
         const start = Date.now();
         try {
-          await client.send(meta, mail.raw);
-          upload.sent++;
-          found.add(meta.key);
+          const raw = Buffer.isBuffer(mail.raw) ? mail.raw : await mail.raw();
+          if (raw === 'oversized') oversized++;
+          else {
+            await client.send(meta, raw);
+            upload.sent++;
+            found.add(meta.key);
+          }
         } catch (error) {
           if (error instanceof ConfigurationError) throw error;
           upload.failed++;
