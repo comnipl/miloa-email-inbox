@@ -20,8 +20,17 @@ export class Inbox extends DurableObject<Env> {
     return queued;
   }
 
+  existing(keys: string[]) {
+    return this.ledger.existing(keys);
+  }
+
   async register(receipt: Receipt) {
     this.ledger.register(receipt);
+    if (receipt.direction && this.ledger.importUntil > Date.now()) {
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm === null || alarm > this.ledger.importUntil) await this.ctx.storage.setAlarm(this.ledger.importUntil);
+      return;
+    }
     await this.ctx.storage.setAlarm(Math.max(Date.now(), this.ledger.gate?.until ?? 0));
   }
 
@@ -67,7 +76,7 @@ export class Inbox extends DurableObject<Env> {
         } else await this.fail(error instanceof Failure ? error : new Failure('internal', 'retry', errorName(error)), row);
       }
       this.ledger.resetStarts(row.id);
-    } else {
+    } else if (gate?.kind === 'pause') {
       this.ledger.gate = undefined;
     }
 
@@ -135,6 +144,10 @@ export class Inbox extends DurableObject<Env> {
     }
     const identity = this.ledger.identify(row, config, parsed);
     if (!identity) return;
+    if ('failedId' in identity) {
+      const { stage, code, status }: Pick<Failure, 'stage' | 'code' | 'status'> = JSON.parse(identity.error);
+      return this.notify(new Failure(stage, 'reject', code, status), identity.failedId);
+    }
     const previousWarnings = current?.field_values[ids.fields.importWarnings];
     if (previousWarnings?.type === 'text') {
       const actions = previousWarnings.value.split('\n').filter(line =>
@@ -161,7 +174,7 @@ export class Inbox extends DurableObject<Env> {
     let incomplete = entry.incomplete;
     for (const part of entry.files) {
       if (sent === 32) {
-        if (this.ledger.yieldToNewMail(id)) return;
+        if (this.ledger.yieldToNewMail(row)) return;
         sent = 0;
       }
       const file = await upload(part);
@@ -233,27 +246,34 @@ export class Inbox extends DurableObject<Env> {
     const gate = this.ledger.gate;
     const waits = gate?.kind === 'wait' ? gate.count : 0;
     const attempts = row?.attempts ?? 0;
-    const after = (count: number, limit: number) => Date.now() + Math.min(limit * minute, 30_000 * 2 ** count);
+    const delay = (count: number, limit: number) => Math.min(limit * minute, 30_000 * 2 ** count);
     const until = error.kind === 'pause' ? Date.now() + 15 * minute
-      : error.until ?? after(error.kind === 'wait' ? waits : attempts, 60);
+      : error.until ?? Date.now() + delay(error.kind === 'wait' ? waits : attempts, 60);
     if (row) {
       if (error.fileId) this.ledger.forgetFile(row.id, error.fileId);
       // A short Retry-After must not let one message that always overloads the server spin.
-      const next = error.kind === 'wait' ? Math.max(until, after(attempts, 5)) : until;
+      const next = error.kind === 'wait' ? Math.max(until, Date.now() + delay(attempts, 5)) : until;
       this.ledger.fail(row.id, report, error.kind === 'reject' ? null : next);
     }
-    if (error.kind === 'wait') this.ledger.gate = { kind: 'wait', count: waits + 1, until, error: report };
-    else if (error.kind === 'pause') this.ledger.gate = { kind: 'pause', until, error: report };
+    if (error.kind === 'wait') {
+      this.ledger.gate = { kind: 'wait', count: waits + 1, until, error: report };
+      this.ledger.importUntil = Math.max(this.ledger.importUntil, until + delay(Math.max(waits, attempts), 5));
+    } else if (error.kind === 'pause') this.ledger.gate = { kind: 'pause', until, error: report };
     else this.ledger.gate = undefined;
     console.error(report);
     const stopped = error.kind === 'reject' || (error.kind === 'pause' && gate?.kind !== 'pause');
+    if (row?.import_only && error.kind !== 'pause') return;
     if (!stopped && attempts !== 7) return;
+    await this.notify(error, row?.id);
+  }
+
+  private async notify(error: Failure, id?: number) {
     const { ALERT_EMAIL, ALERT_FROM, ALERT_TO } = this.env;
     const kv = this.ctx.storage.kv;
     if (!ALERT_EMAIL || !ALERT_FROM || !ALERT_TO || Date.now() - (kv.get<number>('alert') ?? 0) < 60 * minute) return;
     kv.put('alert', Date.now());
     try {
-      await ALERT_EMAIL.send({ from: ALERT_FROM, to: ALERT_TO, ...alertMail(error, row?.id) });
+      await ALERT_EMAIL.send({ from: ALERT_FROM, to: ALERT_TO, ...alertMail(error, id) });
     } catch {
       console.error(JSON.stringify({ stage: 'alert', code: 'send_failed' }));
     }

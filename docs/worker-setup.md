@@ -157,10 +157,10 @@ No mail is routed to the Worker during this step.
    Expected output:
 
    ```json
-   {"gate":null,"counts":{"queued":0,"done":0,"duplicate":0,"failed":0},"messages":[]}
+   {"gate":null,"counts":{"queued":0,"done":0,"duplicate":0,"failed":0},"messages":[],"imports":[],"importUntil":null}
    ```
 
-   Without `ADMIN_TOKEN` set, `/status`, `/retry`, and `/reimport` return 404; a wrong token returns 401. This check does not test `MILOA_TOKEN` or `INBOX_CONFIG`; the first incoming message does.
+   Without `ADMIN_TOKEN` set, `/status`, `/retry`, `/reimport`, `/import/check`, and `/import` return 404. A wrong token returns 401. The Worker checks `MILOA_TOKEN` and `INBOX_CONFIG` when it processes a message.
 
 ### 5. Set up fallback forwarding and alerts
 
@@ -178,6 +178,7 @@ Fallback forwarding is recommended for the first few weeks. Both fallback forwar
      - If `INBOX_CONFIG` is unreadable or invalid, the Worker skips sending the fallback copy (logging `invalid_config`), still stores the raw `.eml` in R2 and registers it in the queue, and pauses ingestion until fixed. A retry does not send the skipped copy.
      - When `INBOX_CONFIG` is valid, the Worker still attempts the fallback copy even if storing in R2 or registering in the queue fails. If storing fails and the sender retries, the fallback mailbox can receive the message twice. A failed forward is logged as `forward_failed` and does not fail message ingestion.
    - `ALERT_FROM` and `ALERT_TO`: sends an email when ingestion pauses or a message fails (at most one alert per hour). `packages/worker/wrangler.jsonc` already defines the `ALERT_EMAIL` binding. Set `ALERT_FROM` to an address on a domain onboarded to Email Service (Email Routing alone is enough when `ALERT_TO` is a verified destination address; see [Cloudflare Email Service limits: Verified destination addresses](https://developers.cloudflare.com/email-service/platform/limits/#verified-destination-addresses)). Set `ALERT_TO` to a verified destination address outside this inbox so alerts do not wait in a paused queue.
+     - An individual historical import failure does not trigger an alert. A global pause during an import still does.
 
 3. From `packages/worker`, set each secret you want to enable:
 
@@ -306,7 +307,7 @@ Optional string; defaults to `"fallback"`.
 Optional integer `>= 1`. When omitted, original `.eml` files stay in R2 indefinitely.
 
 - Counts from when a message first finished importing (re-importing does not extend retention); originals for `queued` and `failed` messages are never deleted.
-- After you add `rawRetentionDays`, cleanup starts with the next incoming message, the next `POST /retry`, or the next accepted `POST /reimport`.
+- After you add `rawRetentionDays`, cleanup starts with the next incoming message, the next `POST /retry`, the next accepted `POST /reimport`, or the next `POST /import` that queues a new message.
 - Do not use an R2 bucket lifecycle rule instead: a lifecycle rule would also delete originals for messages not yet imported.
 - Once an original is deleted from R2, that message cannot be re-imported.
 
@@ -339,6 +340,10 @@ pnpm install --frozen-lockfile
 ```
 
 If you already have a 22-field mapping, run `pnpm exec wrangler deploy` from `packages/worker`. Otherwise, complete the upgrade below. Keep your local `bucket_name` edit in `packages/worker/wrangler.jsonc`. Secrets, the R2 bucket, and the queue remain intact.
+
+Updating to the historical import release requires no new configuration, secrets, bindings, or `Email` tag changes. On startup, the existing Durable Object automatically adds the import metadata columns and indexes to its SQLite ledger, and existing rows continue to be treated as live deliveries.
+
+**Before rolling back**, stop submitting `POST /import` requests and resolve any failed imports. Wait until `GET /status` shows zero `queued` and `failed` messages for every mailbox in `imports`. Older Workers treat pending imports as live deliveries and ignore their direction and state.
 
 If you are upgrading from an earlier 21-field version (before `Text Body`) or 20-field version (before `Subject`), follow this order:
 
@@ -424,7 +429,7 @@ Do not use `/reimport` for this migration: original `.eml` files in R2 may alrea
 
 ### Manage retention
 
-Set or adjust `rawRetentionDays` in `packages/worker/config.json`, validate it, and upload `INBOX_CONFIG` using the steps in [Change configuration](#change-configuration). Cleanup begins on the next incoming message, the next `POST /retry`, or the next accepted `POST /reimport`.
+Set or adjust `rawRetentionDays` in `packages/worker/config.json`, validate it, and upload `INBOX_CONFIG` using the steps in [Change configuration](#change-configuration). Cleanup begins on the next incoming message, the next `POST /retry`, the next accepted `POST /reimport`, or the next `POST /import` that queues a new message.
 
 ### Check status and stuck mail
 
@@ -434,9 +439,11 @@ Set or adjust `rawRetentionDays` in `packages/worker/config.json`, validate it, 
    curl -H "Authorization: Bearer $ADMIN_TOKEN" https://<worker-url>/status
    ```
 
-   - `gate`: `null` when running; `kind: "pause"` when stopped for a config, token, or schema problem (retried every 15 minutes); `kind: "wait"` when miloa asked to slow down or is overloaded (HTTP 429 or 503).
-   - `counts`: counts for `queued`, `done`, `duplicate`, and `failed`.
-   - `messages`: latest 100 failed and retrying messages with `id`, `attempts`, `next_at`, `error`, and `raw_key` (no addresses or subjects).
+   - `gate`: `null` when there is no global wait. A configuration, token, or schema problem sets `kind: "pause"` (retried every 15 minutes). HTTP 429 or 503 sets `kind: "wait"`. [Historical imports](#import-historical-email) can still be waiting after the global wait ends.
+   - `counts`: counts for `queued`, `done`, `duplicate`, and `failed` across both live deliveries and historical imports.
+   - `imports`: array of per-mailbox progress objects for historical imports, each with `mailbox`, `queued`, `done`, `duplicate`, and `failed`, ordered by `mailbox`.
+   - `importUntil`: earliest time that historical imports can resume after a rate limit, in Unix milliseconds. This is `null` when there is no extra wait. A global pause can still delay processing.
+   - `messages`: latest 100 failed and retrying messages (both live deliveries and historical imports) with `id`, `state`, `attempts`, `next_at`, `error`, `received_at`, `raw_key`, and `stage` (no addresses or subjects).
 
 2. Decode `error` (JSON containing `stage`, `status`, and `code`):
    - `code: "invalid_config"`: check `INBOX_CONFIG`, `EMAIL_IDS`, `MILOA_WORKSPACE_ID`, `MILOA_TOKEN`, and `MILOA_API_URL` if you set it.
@@ -450,7 +457,7 @@ Set or adjust `rawRetentionDays` in `packages/worker/config.json`, validate it, 
    curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://<worker-url>/retry
    ```
 
-   Add `?id=3` to requeue a single failed message. Receiving `{"retried":0}` after a pause is normal: the count covers `failed` messages only, while `queued` mail resumes automatically.
+   Add `?id=3` to requeue a single failed message. Receiving `{"retried":0}` after a pause is normal: the count covers `failed` messages only, while `queued` mail resumes automatically. A retry keeps the `importUntil` deadline. If a failure has scrolled out of `messages`, use the ledger ID in the alert or omit `id` to retry all failures.
 
 4. Download the original `.eml` of a stuck message from `packages/worker`:
 
@@ -488,6 +495,100 @@ What re-import updates and preserves:
 - Preserves the entry body (your notes), `Read`, `Starred`, tags, archived state, `Account`, `Message ID`, `Thread ID`, and the ledger deduplication key (re-importing does not reassign an existing message to another account). Re-importing does not overwrite `Subject` or the entry's manual title (a custom title template that references updated fields can still change the derived title).
 - Does not restore an entry deleted in miloa.
 - Does not reset R2 retention (`rawRetentionDays` still counts from when the message first finished importing). While a re-import is `queued` or `failed`, the original stays in R2 even past expiration for recovery or `POST /retry`; once it succeeds, the original deadline applies again and an already-expired original becomes eligible for deletion.
+
+### Import historical email
+
+Use `POST /import/check` to skip messages already in the ledger and `POST /import` to queue the rest, one per request. The import CLI is not yet available.
+
+Both endpoints require `Authorization: Bearer $ADMIN_TOKEN` and `Content-Length`. Keep mailbox addresses and message content in the request body. In the examples, set `WORKER_URL` to the Worker URL without a trailing slash. The sample key is for one message only.
+
+#### Check already-registered keys (`POST /import/check`)
+
+Generate a stable key for each message by hashing its source mailbox address and stable source identifier with SHA-256. Use the same key on every retry.
+
+- **Headers:** `Authorization: Bearer <ADMIN_TOKEN>` and `Content-Length` (decimal byte length of the JSON body).
+- **Request body:** JSON object `{"keys":[...]}` (no unknown keys), at most 16 KiB (16,384 bytes), containing 1 to 100 keys. Each key must be a 64-character lowercase hexadecimal string (`[0-9a-f]{64}`).
+- **Response (`200 OK`):** JSON object `{"existing":[...]}` containing the deduplicated subset of submitted keys already present in the ledger in any state, including failed messages and messages whose originals have expired.
+
+```bash
+body='{"keys":["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]}'
+curl -X POST \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Content-Length: $(printf %s "$body" | wc -c | tr -d ' ')" \
+  --data-binary "$body" \
+  "$WORKER_URL/import/check"
+```
+
+For a new key, the Worker returns the following JSON.
+
+```json
+{"existing":[]}
+```
+
+#### Submit a message (`POST /import`)
+
+Submit one historical message per request.
+
+- **Headers:**
+  - `Authorization: Bearer <ADMIN_TOKEN>`
+  - `Content-Length`: total byte length of the entire request body (metadata JSON bytes plus raw RFC 5322 message bytes).
+  - `Import-Metadata-Length`: exact UTF-8 byte length of the leading metadata JSON prefix (`1` to `4096`).
+- **Request body:** UTF-8 JSON metadata object (strict UTF-8, up to 4096 bytes) immediately followed with **no separator** by the raw RFC 5322 `.eml` bytes (`1` byte to `25 MiB` / `26,214,400` bytes).
+
+All metadata fields are required. The Worker rejects unknown fields.
+
+| Field | Format and behavior |
+| --- | --- |
+| `key` | 64-character lowercase hexadecimal string (`[0-9a-f]{64}`). Deterministic per-message idempotency key. The original is stored in R2 at `import/<key>.eml`. |
+| `mailbox` | Email address (up to 254 characters, normalized to lowercase), for example `archive@example.com`. Used for account resolution and `imports[].mailbox` progress grouping. |
+| `receivedAt` | Integer Unix timestamp in milliseconds (from `0001-01-01T00:00:00Z` through `9999-12-31T23:59:59.999Z`). Stored as the entry's `Received At` (incremented by 1 ms if another ledger row already uses the exact same millisecond). |
+| `direction` | `"Inbound"` or `"Outbound"`. |
+| `state` | Either `"rules"` or an explicit object `{"read":<bool>,"starred":<bool>,"archived":<bool>}` with all three boolean fields and no unknown keys. |
+
+- **`Outbound` messages** are always imported as read and archived. When `state` is an explicit object, both `read` and `archived` must be `true` (otherwise the request is rejected with `400`). `starred` may be `true` or `false`. When `state` is `"rules"`, `Outbound` messages are imported with `read: true`, `archived: true`, and `starred: false`.
+- **`Inbound` messages** with `state: "rules"` apply matching `rules` actions (`read`, `star`, `archive`). An explicit `state` object sets those three flags directly instead of using rule flag actions.
+- **`addTag` rules** always apply to matching messages for both `Inbound` and `Outbound`, whether `state` is `"rules"` or an explicit object.
+- **Account resolution and delivery behavior:** `Inbound` imports resolve forwarding headers against `accounts[].recipients` (excluding bare `*`) even when `mailbox` is absent from `forwardingRecipients`. If no source matches, the Worker uses `mailbox`. `Outbound` imports match `mailbox` directly against `accounts[].recipients`. Historical imports never send `FALLBACK_FORWARD_TO` copies.
+- **Deduplication and threading:** Historical imports share the same ledger deduplication (`Account`, `Message-ID`, lowercased `From` address, and `Date`) and `Message-ID` / `In-Reply-To` / `References` threading as live deliveries. An import matching an existing message is recorded as `duplicate` without modifying the existing entry.
+- If a live delivery matches an import that has yet to create an entry, the Worker gives the original row live priority and alerts. A queued import starts a fresh retry cycle and keeps its saved uploads and any pending creation check. If the import already failed, the alert identifies the original ledger row to retry.
+
+To submit `message.eml`, send the metadata and message together. The following example lets curl calculate `Content-Length` from the combined bytes.
+
+```bash
+meta='{"key":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","mailbox":"archive@example.com","receivedAt":1704067200000,"direction":"Inbound","state":"rules"}'
+meta_len=$(printf %s "$meta" | wc -c | tr -d ' ')
+{ printf %s "$meta"; cat message.eml; } | curl \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  -H "Import-Metadata-Length: $meta_len" \
+  --data-binary @- \
+  "$WORKER_URL/import"
+```
+
+`200 {"accepted":true}` means the key is in the ledger. The Worker processes new submissions asynchronously. For a registered key, the Worker skips both the R2 write and the queue, even after the original expires.
+
+#### Error statuses and resuming
+
+Error responses from `/import/check` and `/import` return an empty body and never echo message content or credentials.
+
+| Status | Cause | Caller action |
+| --- | --- | --- |
+| `400` | Empty body (`Content-Length: 0`), malformed JSON or UTF-8, unknown fields, invalid key/count (`1`–`100` keys on `/import/check`), missing or out-of-range `Import-Metadata-Length` (`1`–`4096`), empty raw message (`Content-Length <= Import-Metadata-Length`), truncated metadata prefix, invalid metadata field values, or `Outbound` with explicit `read: false` or `archived: false`. | Fix the request framing or metadata before retrying. |
+| `401` | Missing or wrong `Authorization: Bearer` token. | Check `ADMIN_TOKEN`. |
+| `404` | `ADMIN_TOKEN` secret is not set on the Worker (or wrong HTTP method/path). | Set `ADMIN_TOKEN` and verify the endpoint path and method. |
+| `411` | Missing or non-numeric `Content-Length` header. | Send the exact decimal `Content-Length` header. |
+| `413` | `/import/check` body exceeds 16 KiB (16,384 bytes), or `/import` raw message portion (`Content-Length - Import-Metadata-Length`) exceeds 25 MiB (26,214,400 bytes). | Split `/import/check` batches to fit within 16 KiB, or handle messages over 25 MiB outside this endpoint. |
+| `503` | Transient storage or ledger error (for example, R2 write failure, stream length mismatch, or Durable Object registration error). | Retry with back-off using the same `key`. |
+
+After a `503`, timeout, or lost response, use `POST /import/check` or repeat `POST /import` with the **same key and message**. If R2 already holds the original, the Worker can finish registration without replacing it. Never reuse a key for different content.
+
+#### Priority, rate limits, alerts, and recovery
+
+- **Live-mail priority:** The Worker picks live deliveries that are due before it starts another import. When an in-progress import uploads many files, it checks for new arrivals between batches of 32 uploads.
+- **Overload and rate-limit back-off (HTTP 429 / 503):** The Worker honors `Retry-After` or backs off exponentially if no delay is given. Live deliveries can resume when the global wait ends. Imports wait another 30 seconds after either kind of delivery triggers a limit. The extra delay doubles on repeated failures up to 5 minutes.
+- **Alerts:** Failures on individual historical imports (single-message rejections, rate-limit waits, or repeated retry attempts) do not send `ALERT_EMAIL` notifications and do not consume the 1-hour alert window for live deliveries. A global `pause` (such as invalid configuration, an expired `MILOA_TOKEN`, or `schema_mismatch`) still sends an alert even if triggered while processing an import.
+- **Progress and recovery:** Monitor per-mailbox progress in `GET /status` under `imports` (`mailbox`, `queued`, `done`, `duplicate`, `failed`). Top-level `counts` includes both live deliveries and historical imports. Check `messages` for recent failures. Recover historical imports with `POST /retry` (all failed messages) or `POST /retry?id=<id>` (one failed message). See [Check status and stuck mail](#check-status-and-stuck-mail).
 
 ### Switch from forwarding to direct delivery
 

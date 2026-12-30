@@ -1,7 +1,11 @@
 import { reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { decodeEmail } from '@inbox/schema';
+import {
+  decodeEmail, IMPORT_METADATA_LENGTH, MAX_IMPORT_BYTES, parseImportCheckResult, parseImportProgress,
+  parseImportResult, type ImportMetadata,
+} from '@inbox/schema';
 import { afterAll, afterEach, beforeEach, expect, test, vi } from 'vitest';
 import worker, { Inbox } from '../src';
+import { Ledger } from '../src/ledger';
 import { parseMail, type ParsedMail } from '../src/parseMail';
 import { settings } from './worker';
 import { Fake, id, ids, type Call } from './fake';
@@ -1244,4 +1248,422 @@ test('removing the Email tag between read and PATCH fails only that reimport', a
   expect(await status()).toMatchObject({ gate: null, counts: { failed: 1 } });
   await deliver({ ...mail, messageId: 'next' }, 'next');
   expect(email(1).messageId).toBe('next');
+});
+
+const metadata: ImportMetadata = {
+  key: 'a'.repeat(64), mailbox: 'one@example.com', receivedAt: Date.UTC(2020, 0, 1),
+  direction: 'Inbound', state: 'rules',
+};
+const otherKey = 'b'.repeat(64);
+const importedPath = `import/${metadata.key}.eml`;
+
+function post(path: string, body: BodyInit, headers: Record<string, string> = {}) {
+  return worker.fetch(new Request('https://admin.test' + path, {
+    method: 'POST', body, headers: { Authorization: 'Bearer test-admin', ...headers },
+  }), { ...settings, ADMIN_TOKEN: 'test-admin' });
+}
+
+function submit(changes: Partial<ImportMetadata> = {}, raw = original, headers: Record<string, string> = {}) {
+  const prefix = new TextEncoder().encode(JSON.stringify({ ...metadata, ...changes }));
+  const body = new Blob([prefix, raw]);
+  return post('/import', body, {
+    'Content-Length': String(body.size), [IMPORT_METADATA_LENGTH]: String(prefix.length), ...headers,
+  });
+}
+
+async function enqueue(changes?: Partial<ImportMetadata>, raw?: string) {
+  const response = await submit(changes, raw);
+  expect(response.status).toBe(200);
+  expect(parseImportResult(await response.json())).toEqual({ accepted: true });
+}
+
+async function checkKeys(keys: string[]) {
+  const body = JSON.stringify({ keys });
+  return post('/import/check', body, { 'Content-Length': String(body.length) });
+}
+
+test('checks the ledger before upload and recovers on either side of registration and after expiry', async () => {
+  settings.INBOX_CONFIG = { accounts, rules: [], rawRetentionDays: 1 };
+  const existing = async () => parseImportCheckResult(await (await checkKeys([metadata.key, otherKey])).json()).existing;
+  expect(await existing()).toEqual([]);
+  const register = Inbox.prototype.register;
+  vi.spyOn(Inbox.prototype, 'register')
+    .mockRejectedValueOnce(new Error('before registration'))
+    .mockImplementationOnce(async function (this: Inbox, receipt) {
+      await register.call(this, receipt);
+      throw new Error('lost acknowledgement');
+    });
+  expect((await submit()).status).toBe(503);
+  expect(await (await settings.RAW.get(importedPath))?.text()).toBe(original);
+  expect(await existing()).toEqual([]);
+  expect((await submit()).status).toBe(503);
+  expect(await existing()).toEqual([metadata.key]);
+  await enqueue({}, 'replacement');
+  expect(await (await settings.RAW.get(importedPath))?.text()).toBe(original);
+  fake.loseResponse = true;
+  await run();
+  await run(60_000);
+  await enqueue();
+  expect((await status()).counts.done).toBe(1);
+  await run(86_400_000);
+  expect(await settings.RAW.head(importedPath)).toBeNull();
+  await enqueue();
+  expect(await settings.RAW.head(importedPath)).toBeNull();
+  expect(await existing()).toEqual([metadata.key]);
+  expect(fake.entries).toHaveLength(1);
+  expect(logs.join(' ')).not.toContain('private');
+});
+
+test('rejects invalid imports before storage without echoing mail or credentials', async () => {
+  const invalid = [
+    [await submit({}, original, { Authorization: '' }), 401],
+    [await post('/import/check', '{}', { Authorization: '' }), 401],
+    [await checkKeys(['A'.repeat(64)]), 400],
+    [await checkKeys(Array(101).fill(metadata.key)), 400],
+    [await post('/import', original), 411],
+    [await submit({}, original, { [IMPORT_METADATA_LENGTH]: '0' }), 400],
+    [await submit({}, original, { 'Content-Length': String(MAX_IMPORT_BYTES + 4097) }), 413],
+    [await submit({}, ''), 400],
+    [await submit({ mailbox: 'bad' }), 400],
+    [await submit({ key: 'a'.repeat(63) }), 400],
+    [await submit({ receivedAt: 1.5 }), 400],
+    [await submit({ direction: 'Outbound', state: { read: false, archived: true, starred: true } }), 400],
+    [await post('/import', mail.subject + mail.body, { 'Content-Length': '24', [IMPORT_METADATA_LENGTH]: '10' }), 400],
+  ] as const;
+  for (const [response, code] of invalid) {
+    expect(response.status).toBe(code);
+    expect(await response.text()).toBe('');
+  }
+  expect((await settings.RAW.list()).objects).toEqual([]);
+  expect((await status()).counts.queued).toBe(0);
+  expect(logs).toEqual([]);
+});
+
+test('concurrent submissions share one receipt and progress stays separate by mailbox', async () => {
+  await Promise.all([enqueue(), enqueue()]);
+  await enqueue({ key: otherKey, mailbox: 'Two@example.com' });
+  const keys = Array.from({ length: 99 }, (_, n) => n.toString(16).padStart(64, '0'));
+  expect(await (await checkKeys([...keys, otherKey])).json()).toEqual({ existing: [otherKey] });
+  await run();
+  const response = await worker.fetch(new Request('https://admin.test/status', {
+    headers: { Authorization: 'Bearer test-admin' },
+  }), { ...settings, ADMIN_TOKEN: 'test-admin' });
+  expect(parseImportProgress(await response.json()).imports).toEqual([
+    { mailbox: metadata.mailbox, queued: 0, done: 1, duplicate: 0, failed: 0 },
+    { mailbox: 'two@example.com', queued: 1, done: 0, duplicate: 0, failed: 0 },
+  ]);
+});
+
+test('a later delivery goes first with 50,000 imports queued', async () => {
+  await runInDurableObject(stub(), (_, { storage }) => {
+    storage.sql.exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<50000)
+      INSERT INTO mail (raw_key, rcpt_to, mail_from, received_at, state, next_at, import_direction, import_only)
+      SELECT 'old-' || i, 'one@example.com', '', i, 'queued', i, 'Inbound', 1 FROM seq`);
+  });
+  await receive();
+  await run();
+  expect(email().receivedAt).toBe(new Date(now).toISOString());
+  expect(parseImportProgress(await status()).imports).toEqual([
+    { mailbox: metadata.mailbox, queued: 50_000, done: 0, duplicate: 0, failed: 0 },
+  ]);
+});
+
+test('a large import yields to a live delivery, resumes uploads and never yields to another import', async () => {
+  const many = { ...mail, attachments: Array.from({ length: 70 }, (_, n) => part('file' + n)) };
+  vi.mocked(parseMail).mockResolvedValueOnce(many).mockResolvedValueOnce({ ...mail, messageId: 'live' })
+    .mockResolvedValueOnce({ ...many, messageId: 'second' }).mockResolvedValueOnce(many);
+  await enqueue();
+  await enqueue({ key: otherKey });
+  fake.boundary = async (when, call) => {
+    if (when === 'after' && call === 'put') {
+      fake.boundary = undefined;
+      await receive();
+    }
+  };
+  await run();
+  expect(fake.entries).toHaveLength(0);
+  await run();
+  expect(email().messageId).toBe('live');
+  await run(1);
+  await run();
+  expect(email(1).attachments).toHaveLength(70);
+  expect(email(2).attachments).toHaveLength(70);
+  expect(fake.calls.filter(call => call === 'put')).toHaveLength(143);
+  expect((await status()).counts.done).toBe(3);
+});
+
+test.each([429, 503])('after import HTTP %i, only new mail resumes at Retry-After', async code => {
+  const alarm = () => runInDurableObject(stub(), (_, { storage }) => storage.getAlarm());
+  await enqueue();
+  failOnce('schema', code, {}, { 'Retry-After': '10' });
+  await run();
+  expect(await alarm()).toBe(now + 40_000);
+  await enqueue({ key: otherKey });
+  expect(await alarm()).toBe(now + 40_000);
+  await receive();
+  expect(await alarm()).toBe(now + 10_000);
+  await run(9_999);
+  expect(fake.entries).toHaveLength(0);
+  await run(1);
+  expect(email().receivedAt).toBe(new Date(now - 10_000).toISOString());
+  expect(await alarm()).toBe(now + 30_000);
+  await run(29_999);
+  expect((await status()).imports[0]?.queued).toBe(2);
+  await run(1);
+  expect((await status()).imports[0]?.queued).toBe(1);
+});
+
+test('successive overloads without Retry-After extend the wait across imports', async () => {
+  await enqueue();
+  await enqueue({ key: otherKey });
+  fake.intercept = () => new Response(null, { status: 503 });
+  const alarm = () => runInDurableObject(stub(), (_, { storage }) => storage.getAlarm());
+  await run();
+  expect((await status()).gate?.until).toBe(now + 30_000);
+  expect(await alarm()).toBe(now + 60_000);
+  await run(60_000);
+  expect((await status()).gate?.until).toBe(now + 60_000);
+  expect(await alarm()).toBe(now + 120_000);
+});
+
+test.each([false, true])('an import leaves the live entry unchanged (forwarded: %s)', async forwarded => {
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  settings.INBOX_CONFIG = forwarding;
+  await receive('live', forwarded ? relay : contact, forwarded ? trace + original : original);
+  await run();
+  const before = structuredClone(fake.entries);
+  settings.INBOX_CONFIG = { accounts: forwarding.accounts, rules: [] };
+  await enqueue({
+    mailbox: forwarded ? mailbox : contact, state: { read: true, starred: false, archived: true },
+  }, (forwarded ? inner : '') + original);
+  await run();
+  expect((await status()).imports[0]?.duplicate).toBe(1);
+  expect(fake.entries).toEqual(before);
+});
+
+test('an imported parent joins its earlier reply and preserves the original receipt time', async () => {
+  await deliver({ ...mail, messageId: 'reply', inReplyTo: 'message' }, 'reply');
+  vi.mocked(parseMail).mockResolvedValue(mail);
+  await enqueue();
+  await run();
+  expect(email(1)).toMatchObject({
+    direction: 'Inbound', threadId: email().threadId, receivedAt: new Date(metadata.receivedAt).toISOString(),
+  });
+});
+
+const archived = { read: true, starred: false, archived: true };
+const unread = { read: false, starred: false, archived: false };
+test.each([
+  ['Inbound', 'rules', { read: true, starred: true, archived: true }],
+  ['Inbound', unread, unread],
+  ['Inbound', archived, archived],
+  ['Outbound', 'rules', archived],
+  ['Outbound', archived, archived],
+  ['Outbound', { ...archived, starred: true }, { ...archived, starred: true }],
+] as const)('imports %s state %j while retaining rule tags', async (direction, state, expected) => {
+  settings.INBOX_CONFIG = {
+    ...forwarding, forwardingRecipients: [mailbox],
+    rules: [{ all: archive.all, actions: [
+      { type: 'read' }, { type: 'star' }, { type: 'archive' }, { type: 'addTag', tagId: id(50) },
+    ] }],
+  };
+  vi.mocked(parseMail).mockImplementation(parseReal);
+  await enqueue({ mailbox, direction, state }, inner + original);
+  await run();
+  expect(email()).toMatchObject({
+    direction, read: expected.read, starred: expected.starred, account: direction === 'Inbound' ? 'Contact' : 'Mailbox',
+  });
+  expect(!!fake.entries[0]!.archived).toBe(expected.archived);
+  expect(fake.entries[0]!.tag_ids).toContain(id(50));
+});
+
+test('import failures can be retried without using the alert slot for live mail', async () => {
+  const send = vi.fn();
+  Object.assign(settings, { ALERT_EMAIL: { send }, ALERT_FROM: 'alert@example.com', ALERT_TO: 'admin@example.com' });
+  try {
+    await enqueue();
+    failOnce('create', 413, { message: [mail.subject, mail.body, settings.MILOA_TOKEN].join(' ') });
+    await run();
+    expect(send).not.toHaveBeenCalled();
+    expect((await status()).imports[0]?.failed).toBe(1);
+    const report = JSON.stringify(await status()) + logs.join(' ');
+    for (const value of [mail.subject, mail.body, settings.MILOA_TOKEN, 'test-admin']) expect(report).not.toContain(value);
+    expect(logs.join(' ')).not.toContain(metadata.mailbox);
+    failOnce('create', 413);
+    await deliver({ ...mail, messageId: 'live' }, 'live');
+    expect(send).toHaveBeenCalledOnce();
+    expect(await stub().retry(1)).toBe(1);
+    await run();
+    expect((await status()).imports[0]).toMatchObject({ done: 1, failed: 0 });
+  } finally {
+    delete settings.ALERT_EMAIL;
+    delete settings.ALERT_FROM;
+    delete settings.ALERT_TO;
+  }
+});
+
+test('a global pause on an import still sends an alert', async () => {
+  const send = vi.fn();
+  Object.assign(settings, { ALERT_EMAIL: { send }, ALERT_FROM: 'alert@example.com', ALERT_TO: 'admin@example.com' });
+  try {
+    await enqueue();
+    failOnce('schema', 401);
+    await run();
+    expect((await status()).gate?.kind).toBe('pause');
+    expect(send).toHaveBeenCalledOnce();
+  } finally {
+    delete settings.ALERT_EMAIL;
+    delete settings.ALERT_FROM;
+    delete settings.ALERT_TO;
+  }
+});
+
+test('opening a pre-import ledger twice preserves the queued delivery and its priority', async () => {
+  await receive();
+  await runInDurableObject(stub(), (_, { storage }) => {
+    storage.sql.exec(`DROP INDEX queue; DROP INDEX import_progress;
+      ALTER TABLE mail DROP COLUMN import_only;
+      ALTER TABLE mail DROP COLUMN import_direction;
+      ALTER TABLE mail DROP COLUMN import_state`);
+    new Ledger(storage);
+    new Ledger(storage);
+  });
+  await enqueue({ receivedAt: now });
+  await run();
+  expect((await status()).imports[0]?.queued).toBe(1);
+  expect(email().receivedAt).toBe(new Date(now).toISOString());
+  vi.mocked(parseMail).mockResolvedValue({ ...mail, messageId: 'historical' });
+  await run();
+  expect(email(1).receivedAt).toBe(new Date(now + 1).toISOString());
+});
+
+test('an overload on live mail reserves its retry before the next import', async () => {
+  await receive();
+  await enqueue();
+  failOnce('schema', 429, {}, { 'Retry-After': '1' });
+  await run();
+  await run(1_000);
+  expect(fake.calls).toEqual(['schema']);
+  await run(29_000);
+  expect(email().receivedAt).toBe(new Date(now - 30_000).toISOString());
+  expect((await status()).imports[0]?.queued).toBe(1);
+});
+
+test('an import yields to a due live retry that already has a thread', async () => {
+  failOnce('link', 500);
+  await deliver(mail, 'live');
+  const many = { ...mail, messageId: 'import', attachments: Array.from({ length: 70 }, (_, n) => part('file' + n)) };
+  vi.mocked(parseMail).mockResolvedValueOnce(many);
+  await enqueue();
+  fake.boundary = async (when, call) => {
+    if (when === 'after' && call === 'put') {
+      fake.boundary = undefined;
+      now += 30_000;
+    }
+  };
+  await run();
+  expect(fake.entries).toHaveLength(0);
+  await run();
+  expect(email().messageId).toBe('message');
+  vi.mocked(parseMail).mockResolvedValueOnce(many);
+  await run(1);
+  expect(email(1).attachments).toHaveLength(70);
+});
+
+test('a live copy of a failed import alerts for the original ledger id without duplicating it', async () => {
+  const send = vi.fn();
+  Object.assign(settings, { ALERT_EMAIL: { send }, ALERT_FROM: 'alert@example.com', ALERT_TO: 'admin@example.com' });
+  try {
+    await enqueue();
+    failOnce('create', 413);
+    await run();
+    expect(send).not.toHaveBeenCalled();
+    await deliver(mail, 'live');
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      text: expect.stringContaining('POST /retry?id=1'),
+    }));
+    expect((await status()).counts).toMatchObject({ failed: 1, duplicate: 1 });
+    expect(await stub().retry(1)).toBe(1);
+    await run();
+    expect(fake.entries).toHaveLength(1);
+    expect((await status()).imports[0]?.done).toBe(1);
+  } finally {
+    delete settings.ALERT_EMAIL;
+    delete settings.ALERT_FROM;
+    delete settings.ALERT_TO;
+  }
+});
+
+test('a live copy promotes the pending import without losing its saved create attempt', async () => {
+  fake.loseResponse = true;
+  await enqueue();
+  await run();
+  expect(fake.entries).toHaveLength(1);
+  failOnce('search', 429, {}, { 'Retry-After': '120' });
+  await run(60_000);
+  await receive();
+  await run(120_000);
+  expect((await status()).counts.duplicate).toBe(1);
+  await run();
+  expect((await status()).imports[0]?.done).toBe(1);
+  expect(fake.entries).toHaveLength(1);
+  expect(fake.calls.filter(call => call === 'create')).toHaveLength(1);
+});
+
+test('retry leaves the import deadline visible without extending or skipping it', async () => {
+  await enqueue();
+  failOnce('schema', 429, {}, { 'Retry-After': '86400' });
+  await run();
+  await stub().retry();
+  await run();
+  expect(await status()).toMatchObject({ gate: null, importUntil: now + 86_430_000 });
+  expect(fake.entries).toHaveLength(0);
+  await run(86_430_000);
+  expect(await status()).toMatchObject({ importUntil: null, counts: { done: 1 } });
+});
+
+test('retention during an import wait preserves the overload count across messages', async () => {
+  settings.INBOX_CONFIG = { accounts, rules: [], rawRetentionDays: 1 };
+  await receive();
+  await run();
+  now += 86_400_000 - 40_000;
+  await enqueue();
+  await enqueue({ key: otherKey });
+  fake.intercept = () => new Response(null, { status: 503 });
+  await run();
+  await run(40_000);
+  expect(await settings.RAW.head('original')).toBeNull();
+  await run(20_000);
+  expect((await status()).gate).toMatchObject({ kind: 'wait', count: 2, until: now + 60_000 });
+});
+
+test('a live copy starts a fresh retry and alert cycle after eight silent import failures', async () => {
+  const send = vi.fn();
+  Object.assign(settings, { ALERT_EMAIL: { send }, ALERT_FROM: 'alert@example.com', ALERT_TO: 'admin@example.com' });
+  try {
+    fake.intercept = call => call === 'link' ? new Response(null, { status: 500 }) : undefined;
+    await enqueue();
+    const delays = [0, 30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000];
+    for (const delay of delays) await run(delay);
+    expect(send).not.toHaveBeenCalled();
+    expect((await status()).messages[0]).toMatchObject({ attempts: 8, next_at: now + 3_600_000 });
+
+    await deliver(mail, 'live');
+    await run();
+    expect((await status()).messages[0]).toMatchObject({ id: 1, attempts: 1, next_at: now + 30_000 });
+    for (const delay of delays.slice(1, 7)) await run(delay);
+    expect(send).not.toHaveBeenCalled();
+    await run(1_920_000);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      subject: 'miloa email import retrying: message 1',
+    }));
+    fake.intercept = undefined;
+    await run(3_600_000);
+    expect(fake.entries).toHaveLength(1);
+    expect((await status()).counts).toMatchObject({ done: 1, duplicate: 1 });
+  } finally {
+    delete settings.ALERT_EMAIL;
+    delete settings.ALERT_FROM;
+    delete settings.ALERT_TO;
+  }
 });
