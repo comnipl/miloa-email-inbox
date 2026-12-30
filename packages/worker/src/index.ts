@@ -1,5 +1,6 @@
 import { parseWorkerConfig } from '@inbox/schema';
 import { receivesForwards } from './forwarding';
+import { importMail } from './import';
 import type { Inbox } from './inbox';
 import { errorName } from './miloa';
 
@@ -79,11 +80,14 @@ export default {
     const status = request.method === 'GET' && url.pathname === '/status';
     const retry = request.method === 'POST' && url.pathname === '/retry';
     const reimport = request.method === 'POST' && url.pathname === '/reimport';
-    if (!env.ADMIN_TOKEN || !(status || retry || reimport)) return new Response(null, { status: 404 });
+    const check = request.method === 'POST' && url.pathname === '/import/check';
+    const ingest = request.method === 'POST' && url.pathname === '/import';
+    if (!env.ADMIN_TOKEN || !(status || retry || reimport || check || ingest)) return new Response(null, { status: 404 });
     const actual = await digest(request.headers.get('Authorization') ?? '');
     if (!crypto.subtle.timingSafeEqual(actual, await digest('Bearer ' + env.ADMIN_TOKEN))) {
       return new Response(null, { status: 401 });
     }
+    if (check || ingest) return importMail(request, env, check);
     const inbox = env.INBOX.getByName('inbox');
     if (status) return Response.json(await inbox.status());
     if (reimport) {

@@ -1,4 +1,4 @@
-import { resolveAccount, type WorkerConfig } from '@inbox/schema';
+import { resolveAccount, type ImportMetadata, type WorkerConfig } from '@inbox/schema';
 import type { Header } from 'postal-mime';
 
 export function receivesForwards(config: WorkerConfig, recipient: string) {
@@ -55,8 +55,10 @@ function forwardingSources(headers: Header[], recipient: string) {
   return sources;
 }
 
-export function deliveryAccount(config: WorkerConfig, recipient: string, headers: Header[]) {
-  if (receivesForwards(config, recipient)) {
+export function deliveryAccount(
+  config: WorkerConfig, recipient: string, headers: Header[], direction: ImportMetadata['direction'] | null,
+) {
+  if (direction === 'Inbound' || (direction === null && receivesForwards(config, recipient))) {
     // Someone else's forwarder can precede the user's own address, and a bare * would claim it.
     const accounts = config.accounts.map(account => ({
       ...account, recipients: account.recipients.filter(pattern => pattern !== '*'),

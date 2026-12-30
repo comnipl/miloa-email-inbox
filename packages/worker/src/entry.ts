@@ -1,5 +1,5 @@
 import {
-  cleanMailText, encodeEmail, truncateUtf8, type Email, type EmailIds, type WorkerConfig,
+  cleanMailText, encodeEmail, truncateUtf8, type Email, type EmailIds, type ImportMetadata, type WorkerConfig,
 } from '@inbox/schema';
 import { deliveryAccount } from './forwarding';
 import type { Identity, Mail } from './ledger';
@@ -28,7 +28,7 @@ export function draft(
   parsed: ParsedMail, raw: ArrayBuffer, row: Mail, identity: Identity, config: WorkerConfig, ids: EmailIds,
 ) {
   const warnings = new Set(parsed.warnings);
-  if (identity.account === row.rcpt_to.toLowerCase() && !deliveryAccount(config, row.rcpt_to, parsed.headers)) {
+  if (identity.account === row.rcpt_to.toLowerCase() && !deliveryAccount(config, row.rcpt_to, parsed.headers, row.import_direction)) {
     warnings.add('No account matched the recipient.');
   }
   let incomplete = parsed.needsRawEml;
@@ -43,14 +43,17 @@ export function draft(
   };
 
   const actions = applyRules(config.rules, parsed, identity.account);
+  const state: Exclude<ImportMetadata['state'], 'rules'> = row.import_state ? JSON.parse(row.import_state)
+    : row.import_direction === 'Outbound' ? { read: true, archived: true, starred: false }
+    : { read: actions.read, archived: actions.archive, starred: actions.star };
   const tags = actions.tags.filter(tag => tag !== ids.tagId);
   const subject = text(parsed.subject);
   const email: Email = {
-    direction: 'Inbound', subject, account: text(identity.account), threadId: identity.thread_id,
+    direction: row.import_direction ?? 'Inbound', subject, account: text(identity.account), threadId: identity.thread_id,
     receivedAt: new Date(row.received_at).toISOString(), sentAt: parsed.sentAt,
     fromAddress: text(parsed.fromAddress ?? row.mail_from) || undefined, fromName: parsed.fromName && text(parsed.fromName),
     messageId: text(identity.message_id), inReplyTo: parsed.inReplyTo && text(parsed.inReplyTo),
-    snippet: parsed.snippet, read: actions.read, starred: actions.star,
+    snippet: parsed.snippet, read: state.read, starred: state.starred,
   };
   const plain = parsed.body
     ? { filename: 'body.txt', contentType: 'text/plain; charset=utf-8', bytes: encoder.encode(parsed.body) }
@@ -100,7 +103,7 @@ export function draft(
   }
 
   return {
-    archive: actions.archive, tags, files: files(), incomplete,
+    archive: state.archived, tags, files: files(), incomplete,
     original: { filename: 'message.eml', contentType: 'message/rfc822', bytes: new Uint8Array(raw) },
     create(uploaded: ReadonlyMap<MailPart, string>, rawEml?: string, tagError?: string) {
       const report = [...tagError ? [`Tags omitted (${tagError}): ${tags.join(', ')}`] : [], ...warnings];
