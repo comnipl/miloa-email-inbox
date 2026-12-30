@@ -76,7 +76,7 @@ export class Inbox extends DurableObject<Env> {
         } else await this.fail(error instanceof Failure ? error : new Failure('internal', 'retry', errorName(error)), row);
       }
       this.ledger.resetStarts(row.id);
-    } else {
+    } else if (gate?.kind === 'pause') {
       this.ledger.gate = undefined;
     }
 
@@ -144,6 +144,10 @@ export class Inbox extends DurableObject<Env> {
     }
     const identity = this.ledger.identify(row, config, parsed);
     if (!identity) return;
+    if ('failedId' in identity) {
+      const { stage, code, status }: Pick<Failure, 'stage' | 'code' | 'status'> = JSON.parse(identity.error);
+      return this.notify(new Failure(stage, 'reject', code, status), identity.failedId);
+    }
     const previousWarnings = current?.field_values[ids.fields.importWarnings];
     if (previousWarnings?.type === 'text') {
       const actions = previousWarnings.value.split('\n').filter(line =>
@@ -170,7 +174,7 @@ export class Inbox extends DurableObject<Env> {
     let incomplete = entry.incomplete;
     for (const part of entry.files) {
       if (sent === 32) {
-        if (this.ledger.yieldToNewMail(id)) return;
+        if (this.ledger.yieldToNewMail(row)) return;
         sent = 0;
       }
       const file = await upload(part);
@@ -253,19 +257,23 @@ export class Inbox extends DurableObject<Env> {
     }
     if (error.kind === 'wait') {
       this.ledger.gate = { kind: 'wait', count: waits + 1, until, error: report };
-      if (row?.import_direction) this.ledger.importUntil = until + delay(Math.max(waits, attempts), 5);
+      this.ledger.importUntil = Math.max(this.ledger.importUntil, until + delay(Math.max(waits, attempts), 5));
     } else if (error.kind === 'pause') this.ledger.gate = { kind: 'pause', until, error: report };
     else this.ledger.gate = undefined;
     console.error(report);
     const stopped = error.kind === 'reject' || (error.kind === 'pause' && gate?.kind !== 'pause');
-    if (row?.import_direction && error.kind !== 'pause') return;
+    if (row?.import_only && error.kind !== 'pause') return;
     if (!stopped && attempts !== 7) return;
+    await this.notify(error, row?.id);
+  }
+
+  private async notify(error: Failure, id?: number) {
     const { ALERT_EMAIL, ALERT_FROM, ALERT_TO } = this.env;
     const kv = this.ctx.storage.kv;
     if (!ALERT_EMAIL || !ALERT_FROM || !ALERT_TO || Date.now() - (kv.get<number>('alert') ?? 0) < 60 * minute) return;
     kv.put('alert', Date.now());
     try {
-      await ALERT_EMAIL.send({ from: ALERT_FROM, to: ALERT_TO, ...alertMail(error, row?.id) });
+      await ALERT_EMAIL.send({ from: ALERT_FROM, to: ALERT_TO, ...alertMail(error, id) });
     } catch {
       console.error(JSON.stringify({ stage: 'alert', code: 'send_failed' }));
     }

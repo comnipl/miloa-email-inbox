@@ -1357,8 +1357,8 @@ test('concurrent submissions share one receipt and progress stays separate by ma
 test('a later delivery goes first with 50,000 imports queued', async () => {
   await runInDurableObject(stub(), (_, { storage }) => {
     storage.sql.exec(`WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<50000)
-      INSERT INTO mail (raw_key, rcpt_to, mail_from, received_at, state, next_at, import_direction)
-      SELECT 'old-' || i, 'one@example.com', '', i, 'queued', i, 'Inbound' FROM seq`);
+      INSERT INTO mail (raw_key, rcpt_to, mail_from, received_at, state, next_at, import_direction, import_only)
+      SELECT 'old-' || i, 'one@example.com', '', i, 'queued', i, 'Inbound', 1 FROM seq`);
   });
   await receive();
   await run();
@@ -1522,6 +1522,7 @@ test('opening a pre-import ledger twice preserves the queued delivery and its pr
   await receive();
   await runInDurableObject(stub(), (_, { storage }) => {
     storage.sql.exec(`DROP INDEX queue; DROP INDEX import_progress;
+      ALTER TABLE mail DROP COLUMN import_only;
       ALTER TABLE mail DROP COLUMN import_direction;
       ALTER TABLE mail DROP COLUMN import_state`);
     new Ledger(storage);
@@ -1534,4 +1535,104 @@ test('opening a pre-import ledger twice preserves the queued delivery and its pr
   vi.mocked(parseMail).mockResolvedValue({ ...mail, messageId: 'historical' });
   await run();
   expect(email(1).receivedAt).toBe(new Date(now + 1).toISOString());
+});
+
+test('an overload on live mail reserves its retry before the next import', async () => {
+  await receive();
+  await enqueue();
+  failOnce('schema', 429, {}, { 'Retry-After': '1' });
+  await run();
+  await run(1_000);
+  expect(fake.calls).toEqual(['schema']);
+  await run(29_000);
+  expect(email().receivedAt).toBe(new Date(now - 30_000).toISOString());
+  expect((await status()).imports[0]?.queued).toBe(1);
+});
+
+test('an import yields to a due live retry that already has a thread', async () => {
+  failOnce('link', 500);
+  await deliver(mail, 'live');
+  const many = { ...mail, messageId: 'import', attachments: Array.from({ length: 70 }, (_, n) => part('file' + n)) };
+  vi.mocked(parseMail).mockResolvedValueOnce(many);
+  await enqueue();
+  fake.boundary = async (when, call) => {
+    if (when === 'after' && call === 'put') {
+      fake.boundary = undefined;
+      now += 30_000;
+    }
+  };
+  await run();
+  expect(fake.entries).toHaveLength(0);
+  await run();
+  expect(email().messageId).toBe('message');
+  vi.mocked(parseMail).mockResolvedValueOnce(many);
+  await run(1);
+  expect(email(1).attachments).toHaveLength(70);
+});
+
+test('a live copy of a failed import alerts for the original ledger id without duplicating it', async () => {
+  const send = vi.fn();
+  Object.assign(settings, { ALERT_EMAIL: { send }, ALERT_FROM: 'alert@example.com', ALERT_TO: 'admin@example.com' });
+  try {
+    await enqueue();
+    failOnce('create', 413);
+    await run();
+    expect(send).not.toHaveBeenCalled();
+    await deliver(mail, 'live');
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      text: expect.stringContaining('POST /retry?id=1'),
+    }));
+    expect((await status()).counts).toMatchObject({ failed: 1, duplicate: 1 });
+    expect(await stub().retry(1)).toBe(1);
+    await run();
+    expect(fake.entries).toHaveLength(1);
+    expect((await status()).imports[0]?.done).toBe(1);
+  } finally {
+    delete settings.ALERT_EMAIL;
+    delete settings.ALERT_FROM;
+    delete settings.ALERT_TO;
+  }
+});
+
+test('a live copy promotes the pending import without losing its saved create attempt', async () => {
+  fake.loseResponse = true;
+  await enqueue();
+  await run();
+  expect(fake.entries).toHaveLength(1);
+  failOnce('search', 429, {}, { 'Retry-After': '120' });
+  await run(60_000);
+  await receive();
+  await run(120_000);
+  expect((await status()).counts.duplicate).toBe(1);
+  await run();
+  expect((await status()).imports[0]?.done).toBe(1);
+  expect(fake.entries).toHaveLength(1);
+  expect(fake.calls.filter(call => call === 'create')).toHaveLength(1);
+});
+
+test('retry leaves the import deadline visible without extending or skipping it', async () => {
+  await enqueue();
+  failOnce('schema', 429, {}, { 'Retry-After': '86400' });
+  await run();
+  await stub().retry();
+  await run();
+  expect(await status()).toMatchObject({ gate: null, importUntil: now + 86_430_000 });
+  expect(fake.entries).toHaveLength(0);
+  await run(86_430_000);
+  expect(await status()).toMatchObject({ importUntil: null, counts: { done: 1 } });
+});
+
+test('retention during an import wait preserves the overload count across messages', async () => {
+  settings.INBOX_CONFIG = { accounts, rules: [], rawRetentionDays: 1 };
+  await receive();
+  await run();
+  now += 86_400_000 - 40_000;
+  await enqueue();
+  await enqueue({ key: otherKey });
+  fake.intercept = () => new Response(null, { status: 503 });
+  await run();
+  await run(40_000);
+  expect(await settings.RAW.head('original')).toBeNull();
+  await run(20_000);
+  expect((await status()).gate).toMatchObject({ kind: 'wait', count: 2, until: now + 60_000 });
 });

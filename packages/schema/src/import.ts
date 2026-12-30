@@ -24,6 +24,7 @@ const checked = v.strictObject({ existing: v.pipe(v.array(key), v.maxLength(MAX_
 const accepted = v.strictObject({ accepted: v.literal(true) });
 const count = v.pipe(v.number(), v.integer(), v.minValue(0));
 const progress = v.object({
+  importUntil: v.nullable(count),
   imports: v.array(v.strictObject({ mailbox, queued: count, done: count, duplicate: count, failed: count })),
 });
 

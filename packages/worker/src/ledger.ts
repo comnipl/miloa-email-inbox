@@ -15,6 +15,7 @@ export type Mail = {
   received_at: number;
   import_direction: ImportMetadata['direction'] | null;
   import_state: string | null;
+  import_only: number;
   starts: number;
   attempts: number;
   archive: number;
@@ -55,11 +56,12 @@ export class Ledger {
       ) WITHOUT ROWID
     `);
     const columns = this.sql.exec('PRAGMA table_info(mail)').toArray();
-    for (const name of ['import_direction', 'import_state']) {
-      if (!columns.some(column => column.name === name)) this.sql.exec(`ALTER TABLE mail ADD COLUMN ${name} TEXT`);
+    const additions = { import_direction: 'TEXT', import_state: 'TEXT', import_only: 'INTEGER NOT NULL DEFAULT 0' };
+    for (const [name, type] of Object.entries(additions)) {
+      if (!columns.some(column => column.name === name)) this.sql.exec(`ALTER TABLE mail ADD COLUMN ${name} ${type}`);
     }
     this.sql.exec(`
-      CREATE INDEX IF NOT EXISTS queue ON mail(state, (import_direction IS NOT NULL), next_at);
+      CREATE INDEX IF NOT EXISTS queue ON mail(state, import_only, next_at);
       CREATE INDEX IF NOT EXISTS import_progress ON mail(rcpt_to, state, import_direction) WHERE import_direction IS NOT NULL
     `);
   }
@@ -90,15 +92,16 @@ export class Ledger {
   register({ rawKey, rcptTo, mailFrom, receivedAt, direction, state }: Receipt) {
     if (this.existing([rawKey]).length) return;
     while (this.sql.exec('SELECT id FROM mail WHERE received_at = ?', receivedAt).next().value) receivedAt++;
-    this.sql.exec(`INSERT INTO mail(raw_key, rcpt_to, mail_from, received_at, state, next_at, import_direction, import_state)
-      VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, rawKey, rcptTo, mailFrom, receivedAt, Date.now(),
-      direction ?? null, state && state !== 'rules' ? JSON.stringify(state) : null);
+    this.sql.exec(`INSERT INTO mail(raw_key, rcpt_to, mail_from, received_at, state, next_at,
+      import_direction, import_state, import_only) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
+      rawKey, rcptTo, mailFrom, receivedAt, Date.now(), direction ?? null,
+      state && state !== 'rules' ? JSON.stringify(state) : null, Number(!!direction));
   }
 
-  private first(imported: boolean) {
+  private first(importOnly: boolean) {
     return this.sql.exec<{ id: number; next_at: number }>(`SELECT id, next_at FROM mail
-      WHERE state = 'queued' AND (import_direction IS NOT NULL) = ?
-      ORDER BY next_at, id LIMIT 1`, Number(imported)).next().value;
+      WHERE state = 'queued' AND import_only = ?
+      ORDER BY next_at, id LIMIT 1`, Number(importOnly)).next().value;
   }
 
   start() {
@@ -116,7 +119,7 @@ export class Ledger {
     this.sql.exec('UPDATE mail SET starts = 0 WHERE id = ?', id);
   }
 
-  identify(row: Mail, config: WorkerConfig, parsed: ParsedMail): Identity | undefined {
+  identify(row: Mail, config: WorkerConfig, parsed: ParsedMail): Identity | { failedId: number; error: string } | undefined {
     if (row.thread_id !== null) return row;
     const account = deliveryAccount(config, row.rcpt_to, parsed.headers, row.import_direction)?.name ?? row.rcpt_to.toLowerCase();
     const { messageId } = parsed;
@@ -127,6 +130,12 @@ export class Ledger {
         this.sql.exec("UPDATE mail SET state = 'duplicate', duplicate_of = ?, finished_at = ? WHERE id = ?",
           duplicate.id, Date.now(), row.id);
         this.gate = undefined;
+        if (!row.import_only) {
+          const first = this.sql.exec<{ state: State; error: string }>(`UPDATE mail SET import_only = 0
+            WHERE id = ? AND import_only = 1 AND entry_id IS NULL AND state IN ('queued', 'failed')
+            RETURNING state, error`, duplicate.id).next().value;
+          if (first?.state === 'failed') return { failedId: duplicate.id, error: first.error };
+        }
         return;
       }
       const lookup = (id: string) => this.sql.exec<{ thread_id: string; arrived: number }>(
@@ -184,12 +193,12 @@ export class Ledger {
     this.gate = undefined;
   }
 
-  yieldToNewMail(id: number) {
+  yieldToNewMail(row: Mail) {
     const now = Date.now();
     const another = this.sql.exec(`SELECT id FROM mail
-      WHERE state = 'queued' AND (import_direction IS NOT NULL) = 0 AND thread_id IS NULL
-      AND next_at <= ? LIMIT 1`, now).next().value;
-    if (another) this.defer(id, now + 1);
+      WHERE state = 'queued' AND import_only = 0 AND next_at <= ?
+      AND (? = 1 OR thread_id IS NULL) LIMIT 1`, now, row.import_only).next().value;
+    if (another) this.defer(row.id, now + 1);
     return !!another;
   }
 
@@ -206,7 +215,8 @@ export class Ledger {
     const row = this.sql.exec<{ id: number }>(`SELECT id FROM mail WHERE state = 'done'
       AND entry_id = ? AND raw_deleted_at IS NULL`, entryId).next().value;
     if (!row || deleting.has(row.id)) return 0;
-    this.sql.exec(`UPDATE mail SET state = 'queued', starts = 0, attempts = 0, error = NULL, next_at = ?
+    this.sql.exec(`UPDATE mail SET state = 'queued', starts = 0, attempts = 0, error = NULL, next_at = ?,
+      import_only = (import_direction IS NOT NULL)
       WHERE id = ?`, Date.now(), row.id);
     return 1;
   }
@@ -233,7 +243,12 @@ export class Ledger {
       SUM(state = 'queued') AS queued, SUM(state = 'done') AS done,
       SUM(state = 'duplicate') AS duplicate, SUM(state = 'failed') AS failed
       FROM mail WHERE import_direction IS NOT NULL GROUP BY rcpt_to ORDER BY rcpt_to`).toArray();
-    return { gate: this.gate ?? null, counts, messages, imports };
+    const gate = this.gate;
+    const importUntil = this.importUntil;
+    return {
+      gate: gate?.kind === 'wait' && gate.until <= Date.now() ? null : gate ?? null,
+      counts, messages, imports, importUntil: importUntil > Date.now() ? importUntil : null,
+    };
   }
 
   private readonly retained = "FROM mail WHERE state IN ('done', 'duplicate') AND raw_deleted_at IS NULL";
