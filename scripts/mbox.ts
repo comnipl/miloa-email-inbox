@@ -63,10 +63,10 @@ class Message {
   private headerSize = 0;
   private fields = new Map<string, string>();
   private hasHeader = false;
-  private broken = false;
   private raw = Buffer.alloc(0);
   private size = 0;
   private lastBlank = false;
+  broken = false;
   hasBody = false;
 
   constructor(readonly line: number, readonly time: number) {}
@@ -180,7 +180,7 @@ export async function* readMbox(path: string, counts: Counts, map: Map<string, L
       message = new Message(lineNumber, time);
       return mail;
     }
-    if (boundary && (!message || message.hasBody) && line.startsWith('From ')) {
+    if (boundary && (!message || message.hasBody || message.broken) && line.startsWith('From ')) {
       const mail = message?.finish(counts, map, sent);
       invalid(counts, lineNumber);
       message = undefined;

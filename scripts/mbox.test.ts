@@ -150,3 +150,11 @@ test('counts consecutive damaged records and rejects a continuation without any 
   expect(counts).toMatchObject({ invalid: 3, firstInvalidLine: 1 });
   expect(mail).toHaveLength(1);
 });
+
+test('counts another damaged record after a broken header without losing the next message', async () => {
+  await writeFile(path, start + subject + 'From 2@example.com broken\nSubject: b\n\nb\n\n' +
+    'From damaged\nSubject: c\n\nc\n\n' + start + subject + '\nok');
+  const { counts, mail } = await read(7);
+  expect(counts).toMatchObject({ invalid: 2, firstInvalidLine: 1 });
+  expect(mail.map(m => m.raw.toString())).toEqual(['Subject: example\r\n\r\nok']);
+});
