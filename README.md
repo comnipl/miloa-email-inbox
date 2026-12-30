@@ -20,7 +20,7 @@
 - `packages/plugin` (`@inbox/plugin`): miloa View Plugin for reading, searching, and organizing email entries in threads or messages, including a sandboxed HTML email renderer.
 - `scripts/setup-tag.ts` and `scripts/setup.ts`: CLI (`pnpm setup-tag`) that manages the `Email` tag and outputs the `EmailIds` JSON mapping.
 - `scripts/migrate-body.ts`, `scripts/migrate.ts`, and `scripts/legacy.ts`: CLI (`pnpm migrate-body`) that previews and migrates legacy Worker-written entry bodies into `Text Body` files.
-- `scripts/import-mail.ts`, `scripts/mbox.ts`, `scripts/outlook.ts`, `scripts/outlook-auth.ts`, and `scripts/import.ts`: CLI (`pnpm import-mail`) that previews and imports historical email from `.mbox` files or Outlook (Microsoft Graph) through the Worker.
+- `scripts/import-mail.ts`, `scripts/mbox.ts`, and `scripts/import.ts`: CLI (`pnpm import-mail`) that previews and imports historical `.mbox` email through the Worker.
 
 ## Setup
 
@@ -28,7 +28,7 @@ Already using the inbox? Follow the [upgrade steps](docs/worker-setup.md#update-
 
 1. Follow [docs/worker-setup.md](docs/worker-setup.md) to set up the `Email` tag, deploy the Worker, configure Cloudflare Email Routing, and operate the inbox.
 2. Follow [docs/plugin-setup.md](docs/plugin-setup.md) to build or download `email-inbox.miloaplugin`, install the view plugin in miloa, and configure an Email Inbox view.
-3. (Optional) Follow [docs/import-mail.md](docs/import-mail.md) to preview and import historical email from Gmail Takeout, other `.mbox` files, or Outlook (Microsoft Graph) through the Worker.
+3. (Optional) Follow [docs/import-mail.md](docs/import-mail.md) to preview and import historical email from Gmail Takeout or other `.mbox` files through the Worker.
 
 ## Notices and known limits
 

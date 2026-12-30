@@ -127,7 +127,7 @@ class Message {
     this.size = end;
   }
 
-  finish(counts: Counts, map: Map<string, Label>, sent: boolean): (SourceMail & { raw: Buffer }) | undefined {
+  finish(counts: Counts, map: Map<string, Label>, sent: boolean): SourceMail | undefined {
     const value = this.fields.get('x-gmail-labels');
     const labels = new Set<Label>();
     if (value !== undefined) {
