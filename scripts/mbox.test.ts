@@ -116,3 +116,37 @@ test('preserves irregular original headers and still checks labels after them', 
   expect(mail).toHaveLength(1);
   expect(mail[0]!.raw.toString()).toBe(headers.replaceAll('\n', '\r\n') + '\r\nbody\r\n');
 });
+
+test('detects damaged boundaries even while discarding an oversized message', async () => {
+  await writeFile(path, start + subject + '\n' + 'x'.repeat(MAX_IMPORT_BYTES + 100) +
+    '\n\nFrom 2@example.com Thu Jan  2 broken\nSubject: second\n\nbody\n\n' + start + subject + '\nok');
+  const { counts, mail } = await read();
+  expect(counts).toMatchObject({ invalid: 1, firstInvalidLine: 6, excluded: { oversized: 1 } });
+  expect(mail).toHaveLength(1);
+  expect(mail[0]!.raw.toString()).toBe('Subject: example\r\n\r\nok');
+});
+
+test.each(['', '\n'])('detects a damaged separator next to the header block (%#)', async gap => {
+  await writeFile(path, start + subject + gap + 'From 2@example.com Thu Jan  2 broken\nSubject: second\n\nbody');
+  const { counts, mail } = await read();
+  expect(counts).toMatchObject({ invalid: 1, firstInvalidLine: gap ? 4 : 1 });
+  expect(mail.map(m => m.raw.toString())).toEqual(gap ? ['Subject: example\r\n\r\n'] : []);
+});
+
+test('uses the next date in range and keeps scanning after an out-of-range Date', async () => {
+  const bad = 'Thu, 2 Jan 20250 00:00:00 +0000';
+  const broken = 'From - unknown\n';
+  await writeFile(path, broken + 'Date: ' + bad + '\n\nfirst\n\n' +
+    broken + 'Received: by example.com; ' + bad + '\nDate: 2 Jan 2025 00:00:00 +0000\n\nsecond');
+  const { counts, mail } = await read();
+  expect(counts).toMatchObject({ invalid: 1, firstInvalidLine: 1 });
+  expect(mail.map(m => m.receivedAt)).toEqual([Date.UTC(2025, 0, 2)]);
+});
+
+test('counts consecutive damaged records and rejects a continuation without any field', async () => {
+  await writeFile(path, 'From bad1\nSubject: a\n\na\n\nFrom bad2\nSubject: b\n\nb\n\n' +
+    start + ' text\n\nbody\n\n' + start + subject + '\nok');
+  const { counts, mail } = await read();
+  expect(counts).toMatchObject({ invalid: 3, firstInvalidLine: 1 });
+  expect(mail).toHaveLength(1);
+});

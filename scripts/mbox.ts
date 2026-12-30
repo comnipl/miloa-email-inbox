@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { MAX_IMPORT_BYTES } from '@inbox/schema';
+import { isImportReceivedAt, MAX_IMPORT_BYTES } from '@inbox/schema';
 import { decodeWords } from 'postal-mime';
 import type { SourceMail } from './import';
 
@@ -66,7 +66,8 @@ class Message {
   private broken = false;
   private raw = Buffer.alloc(0);
   private size = 0;
-  lastBlank = false;
+  private lastBlank = false;
+  hasBody = false;
 
   constructor(readonly line: number, readonly time: number) {}
 
@@ -86,6 +87,7 @@ class Message {
     } else {
       const match = /^([!-9;-~]+)[ \t]*:/.exec(line);
       if (!match) {
+        if (line.startsWith('From ')) this.broken = true;
         this.field = '';
         return true;
       }
@@ -99,11 +101,12 @@ class Message {
       }
     }
     if (this.field === 'x-gmail-labels' || this.field === 'x-gm-thrid') return false;
-    this.hasHeader = true;
+    if (this.field) this.hasHeader = true;
     return true;
   }
 
   append(line: string, newline: boolean) {
+    if (!this.header) this.hasBody = true;
     if (this.size > MAX_IMPORT_BYTES + 2 || this.broken) return;
     if (this.header) {
       if (!this.keepHeader(line)) return;
@@ -143,7 +146,7 @@ class Message {
     if (!this.hasHeader) return invalid(counts, this.line);
 
     const received = this.fields.get('received')?.split(';').at(-1);
-    const receivedAt = [this.time, Date.parse(received ?? ''), Date.parse(this.fields.get('date') ?? '')].find(Number.isFinite);
+    const receivedAt = [this.time, Date.parse(received ?? ''), Date.parse(this.fields.get('date') ?? '')].find(isImportReceivedAt);
     if (receivedAt === undefined) return invalid(counts, this.line);
     const status = this.fields.get('status');
     const mozilla = this.fields.get('x-mozilla-status')?.trim();
@@ -166,17 +169,19 @@ export async function* readMbox(path: string, counts: Counts, map: Map<string, L
   let message: Message | undefined;
   let lineNumber = 0;
   let pending = '';
+  let previousBlank = true;
   function consume(line: string, newline: boolean) {
     lineNumber++;
-    const boundary = !message || message.lastBlank;
+    const boundary = previousBlank;
+    previousBlank = !line;
     const time = line.startsWith('From ') ? separator(line, boundary) : undefined;
     if (time !== undefined) {
       const mail = message?.finish(counts, map, sent);
       message = new Message(lineNumber, time);
       return mail;
     }
-    if (message && boundary && line.startsWith('From ')) {
-      const mail = message.finish(counts, map, sent);
+    if (boundary && (!message || message.hasBody) && line.startsWith('From ')) {
+      const mail = message?.finish(counts, map, sent);
       invalid(counts, lineNumber);
       message = undefined;
       return mail;
