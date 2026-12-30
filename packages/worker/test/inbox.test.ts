@@ -1636,3 +1636,34 @@ test('retention during an import wait preserves the overload count across messag
   await run(20_000);
   expect((await status()).gate).toMatchObject({ kind: 'wait', count: 2, until: now + 60_000 });
 });
+
+test('a live copy starts a fresh retry and alert cycle after eight silent import failures', async () => {
+  const send = vi.fn();
+  Object.assign(settings, { ALERT_EMAIL: { send }, ALERT_FROM: 'alert@example.com', ALERT_TO: 'admin@example.com' });
+  try {
+    fake.intercept = call => call === 'link' ? new Response(null, { status: 500 }) : undefined;
+    await enqueue();
+    const delays = [0, 30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000];
+    for (const delay of delays) await run(delay);
+    expect(send).not.toHaveBeenCalled();
+    expect((await status()).messages[0]).toMatchObject({ attempts: 8, next_at: now + 3_600_000 });
+
+    await deliver(mail, 'live');
+    await run();
+    expect((await status()).messages[0]).toMatchObject({ id: 1, attempts: 1, next_at: now + 30_000 });
+    for (const delay of delays.slice(1, 7)) await run(delay);
+    expect(send).not.toHaveBeenCalled();
+    await run(1_920_000);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      subject: 'miloa email import retrying: message 1',
+    }));
+    fake.intercept = undefined;
+    await run(3_600_000);
+    expect(fake.entries).toHaveLength(1);
+    expect((await status()).counts).toMatchObject({ done: 1, duplicate: 1 });
+  } finally {
+    delete settings.ALERT_EMAIL;
+    delete settings.ALERT_FROM;
+    delete settings.ALERT_TO;
+  }
+});

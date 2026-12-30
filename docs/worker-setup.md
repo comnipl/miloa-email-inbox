@@ -551,7 +551,7 @@ All metadata fields are required. The Worker rejects unknown fields.
 - **`addTag` rules** always apply to matching messages for both `Inbound` and `Outbound`, whether `state` is `"rules"` or an explicit object.
 - **Account resolution and delivery behavior:** `Inbound` imports resolve forwarding headers against `accounts[].recipients` (excluding bare `*`) even when `mailbox` is absent from `forwardingRecipients`. If no source matches, the Worker uses `mailbox`. `Outbound` imports match `mailbox` directly against `accounts[].recipients`. Historical imports never send `FALLBACK_FORWARD_TO` copies.
 - **Deduplication and threading:** Historical imports share the same ledger deduplication (`Account`, `Message-ID`, lowercased `From` address, and `Date`) and `Message-ID` / `In-Reply-To` / `References` threading as live deliveries. An import matching an existing message is recorded as `duplicate` without modifying the existing entry.
-- If a live delivery matches an import that has yet to create an entry, the Worker keeps the original import's state and gives it live priority and alerts. If that import already failed, the alert identifies the original ledger row to retry.
+- If a live delivery matches an import that has yet to create an entry, the Worker gives the original row live priority and alerts. A queued import starts a fresh retry cycle and keeps its saved uploads and any pending creation check. If the import already failed, the alert identifies the original ledger row to retry.
 
 To submit `message.eml`, send the metadata and message together. The following example lets curl calculate `Content-Length` from the combined bytes.
 

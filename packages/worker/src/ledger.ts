@@ -131,10 +131,13 @@ export class Ledger {
           duplicate.id, Date.now(), row.id);
         this.gate = undefined;
         if (!row.import_only) {
-          const first = this.sql.exec<{ state: State; error: string }>(`UPDATE mail SET import_only = 0
+          const first = this.sql.exec<{ error: string | null }>(`UPDATE mail SET import_only = 0,
+            attempts = CASE WHEN state = 'queued' THEN 0 ELSE attempts END,
+            next_at = CASE WHEN state = 'queued' THEN MIN(next_at, ?) ELSE next_at END,
+            error = CASE WHEN state = 'failed' THEN error END
             WHERE id = ? AND import_only = 1 AND entry_id IS NULL AND state IN ('queued', 'failed')
-            RETURNING state, error`, duplicate.id).next().value;
-          if (first?.state === 'failed') return { failedId: duplicate.id, error: first.error };
+            RETURNING error`, Date.now(), duplicate.id).next().value;
+          if (first?.error) return { failedId: duplicate.id, error: first.error };
         }
         return;
       }
