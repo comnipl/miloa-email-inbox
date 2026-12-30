@@ -498,7 +498,9 @@ What re-import updates and preserves:
 
 ### Import historical email
 
-Use `POST /import/check` to skip messages already in the ledger and `POST /import` to queue the rest, one per request. The import CLI is not yet available.
+To preview and import Gmail Takeout or other `.mbox` files, use `pnpm import-mail` as described in [docs/import-mail.md](import-mail.md).
+
+To integrate directly with the Worker API, use `POST /import/check` to skip messages already in the ledger and `POST /import` to queue the rest, one per request.
 
 Both endpoints require `Authorization: Bearer $ADMIN_TOKEN` and `Content-Length`. Keep mailbox addresses and message content in the request body. In the examples, set `WORKER_URL` to the Worker URL without a trailing slash. The sample key is for one message only.
 
