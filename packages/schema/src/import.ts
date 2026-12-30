@@ -8,12 +8,12 @@ export const IMPORT_METADATA_LENGTH = 'Import-Metadata-Length';
 const key = v.pipe(v.string(), v.regex(/^[0-9a-f]{64}$/));
 const mailbox = v.pipe(v.string(), v.maxLength(254), v.email(), v.toLowerCase());
 const flags = v.strictObject({ read: v.boolean(), starred: v.boolean(), archived: v.boolean() });
+const receivedAt = v.pipe(
+  v.number(), v.integer(), v.minValue(Date.parse('0001-01-01T00:00:00Z')), v.maxValue(Date.parse('9999-12-31T23:59:59.999Z')),
+);
 const metadata = v.pipe(
   v.strictObject({
-    key, mailbox,
-    receivedAt: v.pipe(
-      v.number(), v.integer(), v.minValue(Date.parse('0001-01-01T00:00:00Z')), v.maxValue(Date.parse('9999-12-31T23:59:59.999Z')),
-    ),
+    key, mailbox, receivedAt,
     direction: v.picklist(['Inbound', 'Outbound']),
     state: v.union([v.literal('rules'), flags]),
   }),
@@ -34,6 +34,8 @@ export type ImportCheckResult = v.InferOutput<typeof checked>;
 export type ImportResult = v.InferOutput<typeof accepted>;
 export type ImportProgress = v.InferOutput<typeof progress>;
 
+export const isImportReceivedAt = (input: unknown) => v.is(receivedAt, input);
+export const parseImportMailbox = (input: unknown) => v.parse(mailbox, input);
 export const parseImportMetadata = (input: unknown) => v.parse(metadata, input);
 export const parseImportCheck = (input: unknown) => v.parse(check, input);
 export const parseImportCheckResult = (input: unknown) => v.parse(checked, input);

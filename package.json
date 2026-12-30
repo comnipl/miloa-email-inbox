@@ -9,13 +9,17 @@
     "test": "vitest run",
     "build": "pnpm -r run build",
     "setup-tag": "tsx scripts/setup-tag.ts",
-    "migrate-body": "tsx scripts/migrate-body.ts"
+    "migrate-body": "tsx scripts/migrate-body.ts",
+    "import-mail": "tsx scripts/import-mail.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@inbox/schema": "workspace:*",
     "@types/node": "24.19.4",
+    "esbuild": "0.28.2",
     "eslint": "10.16.0",
+    "miniflare": "5.20261127.1-beta",
+    "postal-mime": "4.3.0",
     "tsx": "4.23.15",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
