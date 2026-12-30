@@ -43,12 +43,12 @@ type Counts = ReturnType<typeof scanCounts>;
 const envelope = /^From (\S+) +(.+)$/;
 const timestamp = /^(?:[a-z]{3} +)?([a-z]{3} +\d{1,2} +\d\d:\d\d(?::\d\d)?) +(?:([+-]\d{4}|[a-z]{2,5}) +)?(\d{4})(?: +([+-]\d{4}|[a-z]{2,5}))?$/i;
 
-function separator(line: string) {
+function separator(line: string, boundary: boolean) {
   const match = envelope.exec(line);
   if (!match) return;
   const date = timestamp.exec(match[2]!.trim());
   if (date) return Date.parse(`${date[1]} ${date[3]} ${date[2] ?? date[4] ?? 'UTC'}`);
-  if (match[1]!.includes('@') || match[1] === '-') return NaN;
+  if (boundary && (match[1]!.includes('@') || match[1] === '-')) return NaN;
 }
 
 function invalid(counts: Counts, line: number) {
@@ -66,7 +66,7 @@ class Message {
   private broken = false;
   private raw = Buffer.alloc(0);
   private size = 0;
-  private lastBlank = false;
+  lastBlank = false;
 
   constructor(readonly line: number, readonly time: number) {}
 
@@ -81,14 +81,13 @@ class Message {
       return false;
     }
     if (/^[ \t]/.test(line)) {
-      if (!this.field) this.broken = true;
       const previous = this.fields.get(this.field);
       if (previous !== undefined) this.fields.set(this.field, previous + ' ' + line.trimStart());
     } else {
-      const match = /^([!-9;-~]+):/.exec(line);
+      const match = /^([!-9;-~]+)[ \t]*:/.exec(line);
       if (!match) {
-        this.broken = true;
-        return false;
+        this.field = '';
+        return true;
       }
       this.field = match[1]!.toLowerCase();
       const value = line.slice(match[0].length);
@@ -138,9 +137,10 @@ class Message {
     }
     if (this.lastBlank) this.size -= 2;
     if (this.size > MAX_IMPORT_BYTES) { counts.excluded.oversized++; return; }
-    if (this.header || this.broken || !this.hasHeader) return invalid(counts, this.line);
+    if (this.header || this.broken) return invalid(counts, this.line);
     const reason = excluded.find(key => labels.has(key));
     if (reason) { counts.excluded[reason]++; return; }
+    if (!this.hasHeader) return invalid(counts, this.line);
 
     const received = this.fields.get('received')?.split(';').at(-1);
     const receivedAt = [this.time, Date.parse(received ?? ''), Date.parse(this.fields.get('date') ?? '')].find(Number.isFinite);
@@ -166,28 +166,19 @@ export async function* readMbox(path: string, counts: Counts, map: Map<string, L
   let message: Message | undefined;
   let lineNumber = 0;
   let pending = '';
-  let candidate: string | undefined;
   function consume(line: string, newline: boolean) {
     lineNumber++;
-    if (candidate !== undefined) {
-      const previous = candidate;
-      candidate = undefined;
-      if (/^[!-9;-~]+:/.test(line)) {
-        const mail = message?.finish(counts, map, sent);
-        message = new Message(lineNumber - 1, NaN);
-        message.append(line, newline);
-        return mail;
-      }
-      message?.append(previous, true);
-    }
-    const time = line.startsWith('From ') ? separator(line) : undefined;
+    const boundary = !message || message.lastBlank;
+    const time = line.startsWith('From ') ? separator(line, boundary) : undefined;
     if (time !== undefined) {
-      if (message && Number.isNaN(time) && newline) {
-        candidate = line;
-        return;
-      }
       const mail = message?.finish(counts, map, sent);
       message = new Message(lineNumber, time);
+      return mail;
+    }
+    if (message && boundary && line.startsWith('From ')) {
+      const mail = message.finish(counts, map, sent);
+      invalid(counts, lineNumber);
+      message = undefined;
       return mail;
     }
     if (message) message.append(line, newline);
@@ -208,7 +199,6 @@ export async function* readMbox(path: string, counts: Counts, map: Map<string, L
     const mail = consume(pending, false);
     if (mail) yield mail;
   }
-  if (candidate !== undefined) message?.append(candidate, true);
   const last = message?.finish(counts, map, sent);
   if (last) yield last;
   if (!lineNumber) invalid(counts, 1);

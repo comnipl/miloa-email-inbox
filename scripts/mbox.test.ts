@@ -45,7 +45,7 @@ test('restores binary originals without Message-ID across envelope, CRLF and UTF
 
 test('uses the outer Received before Date, and preserves read status for other mbox files', async () => {
   const broken = 'From - invalid\nDate: 3 Jan 2025 11:00:00 +0000\n';
-  await writeFile(path, broken + 'Received: by example.com;\n 2 Jan 2025 11:00:00 +0000\nReceived: 1 Jan 2025 11:00:00 +0000\nStatus: O\n\na\n' +
+  await writeFile(path, broken + 'Received: by example.com;\n 2 Jan 2025 11:00:00 +0000\nReceived: 1 Jan 2025 11:00:00 +0000\nStatus: O\n\na\n\n' +
     broken.replace('From -', 'From sender@example.com') + 'X-Mozilla-Status: 0001\n\nb\n' + start + 'X-Mozilla-Status: 0000\n\nc\n' + start + subject + '\nd\n');
   const { mail, counts } = await read(12, true);
   expect(mail.map(m => m.receivedAt).slice(0, 2)).toEqual([Date.UTC(2025, 0, 2, 11), Date.UTC(2025, 0, 3, 11)]);
@@ -88,4 +88,31 @@ test('reads over 1 GiB without retaining prior messages', { timeout: 90_000 }, a
   }
   expect(count).toBe(4096);
   expect(peak - before).toBeLessThan(256 * 1024 ** 2);
+});
+
+test('keeps address-like prose followed by a Date header inside the body', async () => {
+  const prose = 'text\nFrom bob@example.com wrote\nDate: 2 Jan 2025 11:00:00 +0000\n\nquoted';
+  await writeFile(path, start + subject + '\n' + prose);
+  const { counts, mail } = await read(1);
+  expect(counts.invalid).toBe(0);
+  expect(mail).toHaveLength(1);
+  expect(mail[0]!.raw.toString()).toContain(prose.replaceAll('\n', '\r\n'));
+});
+
+test.each(['From 2 garbage', 'From 2@example.com garbage'])('reports a broken boundary at %s', async line => {
+  await writeFile(path, start + subject + '\nbody\n\n' + line + '\nbroken\n\nother');
+  const { counts, mail } = await read();
+  expect(counts).toMatchObject({ invalid: 1, firstInvalidLine: 6 });
+  expect(mail).toHaveLength(1);
+  expect(mail[0]!.raw.toString()).toBe('Subject: example\r\n\r\nbody\r\n');
+});
+
+test('preserves irregular original headers and still checks labels after them', async () => {
+  const headers = 'Subject : example\nno colon\n>From here\n';
+  await writeFile(path, start + headers + 'X-Gmail-Labels : Inbox\n\nbody\n\n' +
+    start + headers + 'X-Gmail-Labels: Spam\n\nother');
+  const { counts, mail } = await read();
+  expect(counts).toMatchObject({ invalid: 0, excluded: { spam: 1 } });
+  expect(mail).toHaveLength(1);
+  expect(mail[0]!.raw.toString()).toBe(headers.replaceAll('\n', '\r\n') + '\r\nbody\r\n');
 });

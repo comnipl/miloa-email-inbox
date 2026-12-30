@@ -33,7 +33,9 @@ export function worker(url: string, token: string) {
     throw new ImportError('Check WORKER_URL');
   }
   let nextStatus = 0;
-  async function request(path: string, body?: Buffer<ArrayBuffer>, headers?: Record<string, string>) {
+  async function request(path: string, { body, headers, sample }: {
+    body?: Buffer<ArrayBuffer>; headers?: Record<string, string>; sample?: boolean;
+  }) {
     for (let attempt = 0; ; attempt++) {
       if (path === '/status') {
         if (nextStatus > Date.now()) await setTimeout(nextStatus - Date.now());
@@ -55,7 +57,8 @@ export function worker(url: string, token: string) {
       if (status === 404) throw new ConfigurationError('HTTP 404. Check WORKER_URL, set ADMIN_TOKEN and update the Worker.');
       const after = response?.headers.get('Retry-After') ?? '';
       const delay = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
-      if (attempt === 3 || (status && status !== 429 && status < 500) || delay > 2_147_483_647) {
+      if (sample && Number.isFinite(delay)) nextStatus = Math.max(nextStatus, Date.now() + delay);
+      if (sample || attempt === 3 || (status && status !== 429 && status < 500) || delay > 2_147_483_647) {
         throw new ImportError(status ? 'HTTP ' + status : 'Worker request failed');
       }
       await setTimeout(Number.isFinite(delay) ? Math.max(0, delay) : 1000 * 2 ** attempt);
@@ -64,19 +67,24 @@ export function worker(url: string, token: string) {
 
   return {
     async existing(keys: string[]) {
-      const result = await request('/import/check', Buffer.from(JSON.stringify({ keys })), { 'Content-Type': 'application/json' });
+      const result = await request('/import/check', {
+        body: Buffer.from(JSON.stringify({ keys })), headers: { 'Content-Type': 'application/json' },
+      });
       return new Set(parseImportCheckResult(result).existing);
     },
     async send(meta: ImportMetadata, raw: Buffer) {
       const prefix = Buffer.from(JSON.stringify(meta));
       const body = Buffer.concat([prefix, raw]);
-      parseImportResult(await request('/import', body, {
-        'Content-Type': 'application/octet-stream', [IMPORT_METADATA_LENGTH]: String(prefix.length),
-        'Content-Length': String(body.length),
+      parseImportResult(await request('/import', {
+        body, headers: {
+          'Content-Type': 'application/octet-stream', [IMPORT_METADATA_LENGTH]: String(prefix.length),
+          'Content-Length': String(body.length),
+        },
       }));
     },
-    async status(mailbox: string) {
-      const { imports, importUntil } = parseImportProgress(await request('/status'));
+    async status(mailbox: string, sample = false) {
+      if (sample && Date.now() < nextStatus) return;
+      const { imports, importUntil } = parseImportProgress(await request('/status', { sample }));
       const { queued, done, duplicate, failed } = imports.find(item => item.mailbox === mailbox)
         ?? { queued: 0, done: 0, duplicate: 0, failed: 0 };
       return { queued, done, duplicate, failed, importUntil };
@@ -102,7 +110,7 @@ async function* batches(source: AsyncIterable<SourceMail>, mailbox: string, stat
 }
 
 export async function preview(source: AsyncIterable<SourceMail>, mailbox: string, client?: Worker) {
-  const counts = { total: 0, bytes: 0, inbound: 0, outbound: 0, unread: 0, starred: 0, archived: 0 };
+  const counts = { total: 0, bytes: 0, inbound: 0, outbound: 0, sourceFlags: { unread: 0, starred: 0, archived: 0 } };
   let first = Infinity;
   let last = -Infinity;
   let existing = 0;
@@ -114,9 +122,9 @@ export async function preview(source: AsyncIterable<SourceMail>, mailbox: string
       counts.bytes += mail.raw.length;
       if (mail.direction === 'Inbound') counts.inbound++;
       else counts.outbound++;
-      if (!mail.flags.read) counts.unread++;
-      if (mail.flags.starred) counts.starred++;
-      if (mail.flags.archived) counts.archived++;
+      if (!mail.flags.read) counts.sourceFlags.unread++;
+      if (mail.flags.starred) counts.sourceFlags.starred++;
+      if (mail.flags.archived) counts.sourceFlags.archived++;
       first = Math.min(first, mail.receivedAt);
       last = Math.max(last, mail.receivedAt);
     }
@@ -128,35 +136,41 @@ export async function preview(source: AsyncIterable<SourceMail>, mailbox: string
   };
 }
 
-function eta(start: number, completed: number, remaining: number) {
-  const elapsed = Date.now() - start;
+function eta(elapsed: number, completed: number, remaining: number) {
   if (elapsed > 0 && completed > 0 && remaining > 0) return Math.ceil(remaining * elapsed / completed / 1000);
 }
 
 export async function submit(source: AsyncIterable<SourceMail>, mailbox: string, state: State, client: Worker,
   total: number, report: (line: string, final: boolean) => void) {
   const upload = { sent: 0, existing: 0, failed: 0 };
-  const start = Date.now();
-  let lastReport = start;
-  let lastStatus = start;
-  let registration: Awaited<ReturnType<Worker['status']>> | undefined;
+  let uploadTime = 0;
+  let lastReport = Date.now();
+  let lastStatus = lastReport;
+  let registration: Awaited<ReturnType<Worker['status']>> | null;
   let baseline: { time: number; complete: number } | undefined;
   let registrationEta: number | undefined;
 
   async function progress(final: boolean) {
-    if (Date.now() - lastStatus >= 10_000 || (final && !registration)) {
-      registration = await client.status(mailbox);
+    if (Date.now() - lastStatus >= 10_000 || (final && registration === undefined)) {
+      try {
+        registration = await client.status(mailbox, true) ?? null;
+      } catch (error) {
+        if (error instanceof ConfigurationError) throw error;
+        registration = null;
+      }
       lastStatus = Date.now();
-      const complete = registration.done + registration.duplicate + registration.failed;
-      baseline ??= { time: lastStatus, complete };
-      registrationEta = eta(baseline.time, complete - baseline.complete, registration.queued);
+      if (registration) {
+        const complete = registration.done + registration.duplicate + registration.failed;
+        baseline ??= { time: lastStatus, complete };
+        registrationEta = eta(lastStatus - baseline.time, complete - baseline.complete, registration.queued);
+      }
     }
     if (!final && Date.now() - lastReport < (process.stdout.isTTY ? 250 : 10_000)) return;
     lastReport = Date.now();
-    const complete = upload.sent + upload.existing + upload.failed;
+    const attempted = upload.sent + upload.failed;
     report(JSON.stringify({
-      upload: { ...upload, total, etaSeconds: eta(start, complete, total - complete) },
-      registration: registration && { ...registration, etaSeconds: registrationEta },
+      upload: { ...upload, total, etaSeconds: eta(uploadTime, attempted, total - attempted - upload.existing) },
+      registration: registration && { ...registration, sampledAt: lastStatus, etaSeconds: registrationEta },
     }), final);
   }
 
@@ -165,6 +179,7 @@ export async function submit(source: AsyncIterable<SourceMail>, mailbox: string,
     for (const { mail, meta } of batch) {
       if (found.has(meta.key)) upload.existing++;
       else {
+        const start = Date.now();
         try {
           await client.send(meta, mail.raw);
           upload.sent++;
@@ -173,6 +188,7 @@ export async function submit(source: AsyncIterable<SourceMail>, mailbox: string,
           if (error instanceof ConfigurationError) throw error;
           upload.failed++;
         }
+        uploadTime += Date.now() - start;
       }
       await progress(false);
     }

@@ -166,3 +166,51 @@ test('retries network errors and samples registration at least ten seconds apart
   expect(report.mock.calls[0]![0]).toContain('"etaSeconds":11');
   expect(report.mock.calls.at(-1)![0]).toContain('"etaSeconds":55');
 });
+
+test('reports original flags separately from the selected state', async () => {
+  await writeFile(path, record('one', 'Inbox,Unread'));
+  const result = await cli(path, '--state', 'archived');
+  const summary = JSON.parse(result.stdout.trim().split('\n').at(-1)!);
+  expect(summary).toMatchObject({ preview: { sourceFlags: { unread: 1, archived: 0 } }, state: 'archived' });
+});
+
+test('a failed status sample does not interrupt uploads or delay them for retries', async () => {
+  let now = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const times: number[] = [];
+  vi.stubGlobal('fetch', async (url: URL) => {
+    if (url.pathname === '/status') {
+      times.push(now);
+      return new Response(null, { status: 503, headers: { 'Retry-After': '60' } });
+    }
+    if (url.pathname === '/import/check') return Response.json({ existing: [] });
+    now += 11_000;
+    return Response.json({ accepted: true });
+  });
+  const report = vi.fn();
+  expect(await submit(source(), mailbox, 'source', worker(url, 'test'), 2, report)).toMatchObject({ sent: 2 });
+  expect(times).toEqual([11_000]);
+  expect(JSON.parse(report.mock.calls.at(-1)![0])).toMatchObject({ upload: { sent: 2 }, registration: null });
+});
+
+test('reports the age of the last sample and excludes ledger hits from upload speed', async () => {
+  let now = 0;
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  async function* resumed() {
+    for await (const mail of source()) {
+      for (let i = 0; i < 10; i++) yield { ...mail, id: mail.id + i };
+    }
+  }
+  const client = worker(url, 'test');
+  vi.spyOn(client, 'existing').mockImplementation(async keys => {
+    now += 9000;
+    return new Set(keys.slice(0, 18));
+  });
+  vi.spyOn(client, 'send').mockImplementation(async () => { now += 1000; });
+  vi.spyOn(client, 'status').mockResolvedValue({ queued: 1, done: 18, failed: 0, duplicate: 0, importUntil: null });
+  const report = vi.fn();
+  await submit(resumed(), mailbox, 'source', client, 20, report);
+  expect(JSON.parse(report.mock.calls[0]![0]).upload).toEqual({ sent: 1, existing: 18, failed: 0, total: 20, etaSeconds: 1 });
+  expect(JSON.parse(report.mock.calls.at(-1)![0]).registration.sampledAt).toBe(10_000);
+  expect(client.status).toHaveBeenCalledTimes(1);
+});

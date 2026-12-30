@@ -18,12 +18,12 @@ function options() {
   return { paths, mailbox: parseImportMailbox(values.mailbox), apply, status, state, sent, map: labelMap(values.label) } as const;
 }
 
-let wrapped = 0;
+let wrapped: number | undefined;
 function report(line: string, final: boolean) {
   if (!process.stdout.isTTY) return console.log(line);
   const up = wrapped ? `\x1b[${wrapped}A` : '';
   process.stdout.write(up + '\r\x1b[J' + line + (final ? '\n' : ''));
-  wrapped = Math.floor((line.length - 1) / process.stdout.columns);
+  wrapped = final ? undefined : Math.floor((line.length - 1) / process.stdout.columns);
 }
 
 async function main() {
@@ -76,6 +76,7 @@ async function main() {
 }
 
 main().catch(error => {
+  if (wrapped !== undefined) process.stdout.write('\n');
   console.error(error instanceof ImportError ? error.message : 'Import failed. Check WORKER_URL and the Worker response.');
   process.exitCode = 1;
 });
