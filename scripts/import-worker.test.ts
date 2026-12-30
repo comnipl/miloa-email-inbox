@@ -5,7 +5,7 @@ import { completeEmailFields, decodeEmail, resolveEmailTag, type FieldValues } f
 import { build } from 'esbuild';
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare';
 import { expect, test, vi } from 'vitest';
-import { submit, worker, type SourceMail } from './import';
+import { submit, worker } from './import';
 import { labelMap, readMbox, scanCounts } from './mbox';
 
 test('a local Worker registers the upload with miloa and reports a duplicate separately', { timeout: 20_000 }, async () => {
@@ -18,17 +18,13 @@ test('a local Worker registers the upload with miloa and reports a duplicate sep
   const tag = { id: id(0), kind: 'tag', fields: completeEmailFields([], () => id(++sequence)) } as const;
   const ids = resolveEmailTag(tag);
   const mailbox = 'inbox@example.com';
-  const outlook = 'original@example.com';
   const entries: FieldValues[] = [];
   const local = new Miniflare(convertV4MiniflareOptions({
     modules: true, script: bundle.outputFiles[0]!.text, compatibilityDate: '2026-11-27',
     durableObjects: { INBOX: { className: 'Inbox', useSQLite: true } }, r2Buckets: ['RAW'],
     bindings: {
       ADMIN_TOKEN: 'test', MILOA_API_URL: 'https://api.example.com', MILOA_WORKSPACE_ID: id(1), MILOA_TOKEN: 'test',
-      EMAIL_IDS: ids, INBOX_CONFIG: { accounts: [
-        { name: 'Test', address: mailbox, recipients: [mailbox] },
-        { name: 'Original', address: outlook, recipients: [outlook] },
-      ], rules: [] },
+      EMAIL_IDS: ids, INBOX_CONFIG: { accounts: [{ name: 'Test', address: mailbox, recipients: [mailbox] }], rules: [] },
     },
     async outboundService(request) {
       const path = new URL(request.url).pathname;
@@ -48,8 +44,6 @@ test('a local Worker registers the upload with miloa and reports a duplicate sep
     const path = join(dir, 'input.mbox');
     await writeFile(path, ['one', 'two'].map(value => `From 123@example.com Wed Jan 1 00:00:00 +0000 2025
 From: sender@example.com
-Resent-From: original@example.com
-Date: Wed, 1 Jan 2025 00:00:00 +0000
 Subject: test
 X-Example: ${value}
 X-Gmail-Labels: Inbox,Unread,Starred
@@ -63,19 +57,6 @@ Message-ID: <same@example.com>
     await vi.waitFor(() => expect(entries).toHaveLength(1), { timeout: 5000 });
     expect(decodeEmail(entries[0]!, ids)).toMatchObject({ subject: 'test', read: false, starred: true });
     expect(await client.status(mailbox)).toEqual({ done: 1, duplicate: 1, queued: 0, failed: 0, importUntil: null });
-    async function* original(): AsyncGenerator<SourceMail> {
-      yield {
-        id: 'immutable-id', direction: 'Inbound', receivedAt: 1,
-        flags: { read: true, starred: false, archived: true },
-        raw: async () => Buffer.from('From: sender@example.com\r\nDate: Wed, 1 Jan 2025 00:00:00 +0000\r\nMessage-ID: <same@example.com>\r\n\r\n'),
-      };
-    }
-    const second = worker(url.href, 'test');
-    expect(await submit(original(), outlook, 'source', second, 1, () => {})).toMatchObject({ sent: 1 });
-    await vi.waitFor(async () => {
-      expect(await worker(url.href, 'test').status(outlook)).toMatchObject({ done: 0, duplicate: 1, queued: 0 });
-    });
-    expect(entries).toHaveLength(1);
   } finally {
     await local.dispose();
     await rm(dir, { recursive: true });

@@ -2,7 +2,6 @@ import { parseArgs } from 'node:util';
 import { parseImportMailbox } from '@inbox/schema';
 import { ImportError, preview, submit, worker } from './import';
 import { labelMap, readMbox, scanCounts } from './mbox';
-import { outlook } from './outlook';
 
 function options() {
   const { positionals: paths, values } = parseArgs({
@@ -10,16 +9,13 @@ function options() {
     options: {
       mailbox: { type: 'string' }, state: { type: 'string', default: 'source' },
       label: { type: 'string', multiple: true }, sent: { type: 'boolean' },
-      apply: { type: 'boolean' }, status: { type: 'boolean' }, outlook: { type: 'boolean' },
+      apply: { type: 'boolean' }, status: { type: 'boolean' },
     },
   });
-  const { apply, status, state, sent = false, outlook } = values;
-  if (status && apply) throw new Error();
-  if (status || outlook) {
-    if (paths.length || sent || values.label) throw new Error();
-  } else if (!paths.length) throw new Error();
+  const { apply, status, state, sent = false } = values;
+  if (status ? paths.length || apply || sent || values.label : !paths.length) throw new Error();
   if (state !== 'source' && state !== 'archived' && state !== 'rules') throw new Error();
-  return { paths, mailbox: parseImportMailbox(values.mailbox), apply, status, state, sent, outlook, map: labelMap(values.label) } as const;
+  return { paths, mailbox: parseImportMailbox(values.mailbox), apply, status, state, sent, map: labelMap(values.label) } as const;
 }
 
 let wrapped: number | undefined;
@@ -35,8 +31,7 @@ async function main() {
   try {
     args = options();
   } catch {
-    throw new ImportError('Usage: pnpm import-mail --mailbox ADDRESS [--state source|archived|rules] ' +
-      '(--status [--outlook] | (--outlook | FILE... [--sent] [--label KEY=NAME]) [--apply])');
+    throw new ImportError('Usage: pnpm import-mail --mailbox ADDRESS (--status | FILE... [--state source|archived|rules] [--sent] [--label KEY=NAME] [--apply])');
   }
   const { paths, mailbox, apply, status, state, sent, map } = args;
   const { WORKER_URL, ADMIN_TOKEN } = process.env;
@@ -47,11 +42,9 @@ async function main() {
     return;
   }
 
-  const messages = args.outlook ? await outlook(mailbox) : undefined;
   let invalid = false;
   let unknown = false;
   async function* source(inspect: boolean) {
-    if (messages) yield* messages;
     for (const [index, path] of paths.entries()) {
       const counts = scanCounts();
       try {
@@ -82,7 +75,7 @@ async function main() {
   }
 }
 
-await main().catch(error => {
+main().catch(error => {
   if (wrapped !== undefined) process.stdout.write('\n');
   console.error(error instanceof ImportError ? error.message : 'Import failed. Check WORKER_URL and the Worker response.');
   process.exitCode = 1;
