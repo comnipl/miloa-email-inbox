@@ -34,6 +34,7 @@ export type ImportCheckResult = v.InferOutput<typeof checked>;
 export type ImportResult = v.InferOutput<typeof accepted>;
 export type ImportProgress = v.InferOutput<typeof progress>;
 
+export const parseImportMailbox = (input: unknown) => v.parse(mailbox, input);
 export const parseImportMetadata = (input: unknown) => v.parse(metadata, input);
 export const parseImportCheck = (input: unknown) => v.parse(check, input);
 export const parseImportCheckResult = (input: unknown) => v.parse(checked, input);
