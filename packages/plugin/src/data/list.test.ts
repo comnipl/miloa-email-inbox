@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { emailBinding } from './binding';
+import { editList, visibleList } from './changes';
 import { loadList, summarize, type List } from './list';
 import { readThread, type Query } from './search';
 import { ids, message, tag, TestHost } from './testHost';
@@ -119,6 +120,39 @@ describe('mail list', () => {
     expect(await subjects(host, { folder: 'archive' })).toEqual(['foo subject']);
     expect(await subjects(host, { text: 'unsearchable' })).toEqual([]);
   });
+});
+
+it('lists sent mail whether or not it is archived, and keeps its thread together', async () => {
+  const host = new TestHost([
+    message(1, { direction: 'Outbound', to: ['friend@example.test'], threadId: 'A' }, { archived_at: 'archived' }),
+    message(2, { direction: 'Inbound', threadId: 'A' }),
+    message(3, { direction: 'Outbound' }),
+    message(4, { direction: 'Inbound' }, { archived_at: 'archived' }),
+    message(5),
+  ]);
+  const list = await loadList(host, { folder: 'sent' });
+  expect(rows(list).map(row => [row.latest.id, row.members.map(member => member.id).sort()])).toEqual([['3', ['3']], ['1', ['1', '2']]]);
+  expect(await subjects(host, { folder: 'archive' })).toEqual(['Subject 4', 'Subject 1']);
+});
+
+it('drops received mail from Sent and restored mail from Archive before the next read', async () => {
+  const sent = { direction: 'Outbound', starred: true, threadId: 'A' } as const;
+  const host = new TestHost([
+    message(1, sent, { archived_at: 'archived' }), message(2, sent, { archived_at: 'archived' }),
+    message(3, { direction: 'Inbound', starred: true, threadId: 'A' }),
+  ]);
+  const latest = (list: List, query: Query) => rows(visibleList(list, query)).map(row => row.latest.id);
+  const starred: Query = { folder: 'sent', starred: true };
+  let list = await loadList(host, starred);
+  expect(latest(list, starred)).toEqual(['2']);
+  list = editList(list, { ids: new Set(['2']), change: { kind: 'starred', value: false } });
+  expect(latest(list, starred)).toEqual(['1']);
+  expect(latest(editList(list, { ids: new Set(['1']), change: { kind: 'delete' } }), starred)).toEqual([]);
+
+  const archive: Query = { folder: 'archive', mode: 'messages' };
+  list = editList(await loadList(host, archive), { ids: new Set(['1']), change: { kind: 'read', value: true } });
+  expect(latest(list, archive)).toEqual(['2', '1']);
+  expect(latest(editList(list, { ids: new Set(['2']), change: { kind: 'archived', value: false } }), archive)).toEqual(['1']);
 });
 
 it('binds by name, stores IDs in the draft and validates saved IDs even after renames', () => {

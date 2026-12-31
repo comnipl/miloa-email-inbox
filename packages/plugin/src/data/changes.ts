@@ -96,6 +96,7 @@ export function editThread(items: (Mail | Problem)[], { ids, change }: Edit) {
 function visible(mail: Mail, query: Query) {
   const { email, archived } = mail;
   if (query.folder === 'archive' ? !archived : (!query.folder || query.folder === 'inbox') && archived) return false;
+  if (query.folder === 'sent' && email.direction !== 'Outbound') return false;
   if (query.unread && email.read) return false;
   if ((query.folder === 'starred' || query.starred) && !email.starred) return false;
   if (query.attachments && !email.attachments?.length) return false;

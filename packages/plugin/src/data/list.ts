@@ -26,10 +26,10 @@ function participants({ email }: Mail) {
 }
 
 function header({ id, tags, archived, email }: Mail): Mail {
-  const { read, starred, receivedAt, subject, fromName, fromAddress, to, cc, account, threadId, snippet, attachments } = email;
+  const { direction, read, starred, receivedAt, subject, fromName, fromAddress, to, cc, account, threadId, snippet, attachments } = email;
   return {
     id, tags, archived,
-    email: { read, starred, receivedAt, subject, fromName, fromAddress, to, cc, account, threadId, snippet, attachments },
+    email: { direction, read, starred, receivedAt, subject, fromName, fromAddress, to, cc, account, threadId, snippet, attachments },
   };
 }
 

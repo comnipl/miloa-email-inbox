@@ -9,9 +9,7 @@ import { List, Loading } from './List';
 import { Reader } from './Reader';
 import { Search } from './Search';
 import { preferences } from './Settings';
-import { Icon, Menu, Status, Tool } from './ui';
-
-const folders = { inbox: 'Inbox', starred: 'Starred', all: 'All Mail' };
+import { folders, Icon, Menu, Status, Tool } from './ui';
 
 function Account({ box, account, active, choose }: {
   box: Mailbox; account: string; active: boolean; choose: () => void;
@@ -168,7 +166,7 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
     document.addEventListener('keydown', handle);
     return () => document.removeEventListener('keydown', handle);
   });
-  const folder = query.folder === 'all' || query.folder === 'starred' ? query.folder : 'inbox';
+  const folder = query.folder ?? 'inbox';
   return <main ref={main} tabIndex={-1} className={opened ? 'reading' : ''}>
     <section className="mailbox" aria-label="Mail list">
       {bulk ? <div className="toolbar bulk">
@@ -181,11 +179,11 @@ function MailView({ client, box, tags }: { client: PluginClient; box: Mailbox; t
       </div> : search ? <Search query={query} set={set} accounts={accounts} close={closeSearch} /> :
         <div className="toolbar">
           <Menu label="Mailbox" className="folder" trigger={<>
-            <Icon name={folder === 'starred' ? 'star' : folder === 'all' ? 'mail' : 'inbox'} />
-            {folders[folder]}{folder === 'inbox' && !!unread && <small>{unread}</small>}
+            <Icon name={folders[folder].icon} />
+            {folders[folder].name}{folder === 'inbox' && !!unread && <small>{unread}</small>}
             <Icon name="down" size={14} /></>}>
-            {(['inbox', 'starred', 'all'] as const).map(key =>
-              <button key={key} onClick={() => set({ folder: key })}>{folders[key]}</button>)}
+            {(Object.keys(folders) as (keyof typeof folders)[]).map(key =>
+              <button key={key} onClick={() => set({ folder: key })}>{folders[key].name}</button>)}
           </Menu>
           <span className="grow" />
           <Tool label="Search" icon="search" action={openSearch} />
