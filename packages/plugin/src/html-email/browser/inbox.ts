@@ -210,7 +210,7 @@ await test('a filtered-out message stays live and a workspace denial has a speci
 
 await test('Sent shows recipients and keeps a row after an edit, and Archive lists archived mail', async t => {
   const host = new TestHost([
-    message(1, { direction: 'Outbound', fromName: 'Me', to: ['friend@example.test'] }, { archived_at: 'archived' }),
+    message(1, { direction: 'Outbound', fromName: 'Me', to: [], cc: ['friend@example.test'] }, { archived_at: 'archived' }),
     message(2, { direction: 'Inbound', fromName: 'Shop' }, { archived_at: 'archived' }),
     message(3, { direction: 'Inbound', fromName: 'News' }),
   ]);

@@ -52,7 +52,7 @@ function Item({ row, query, tags, selected, toggle, open, current, cursor }: Pic
   const subject = subjectLabel(latest.email.subject);
   const active = selected.size ? checked : current === key;
   const labels = tags.filter(tag => members.some(mail => mail.tags.includes(tag.id)));
-  const names = query.folder === 'sent' ? ['To: ' + (latest.email.to?.join(', ') || 'Unknown recipient')]
+  const names = query.folder === 'sent' ? ['To: ' + ([...latest.email.to ?? [], ...latest.email.cc ?? []].join(', ') || 'Unknown recipient')]
     : [...new Set(members.map(sender))];
   return <div className={'row' + (row.unread ? ' unread' : '') + (active ? ' active' : '')}
     data-cursor={cursor === key}>
