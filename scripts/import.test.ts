@@ -131,17 +131,22 @@ test('retries 429 and 5xx with identical bytes, counts individual failures and s
 async function* source(): AsyncGenerator<SourceMail> {
   for (const direction of ['Inbound', 'Outbound'] as const) {
     yield { id: direction, raw: Buffer.from('Subject: test\r\n\r\n'), receivedAt: 1, direction,
-      flags: { read: false, starred: true, archived: false } };
+      flags: { read: false, starred: true, archived: true } };
   }
 }
 
-test.each(['source', 'archived', 'rules'] as const)('sends %s state for inbound and outbound mail', async state => {
+test.each([
+  ['source', { read: false, archived: true, starred: true }],
+  ['inbox', { read: true, archived: false, starred: true }],
+  ['archived', { read: true, archived: true, starred: true }],
+  ['rules', 'rules'],
+] as const)('sends %s state for inbound and outbound mail', async (state, inbound) => {
   const client = worker(url, 'example-token');
   const report = vi.fn();
   await submit(source(), mailbox, state, client, 2, report);
-  const archived = { read: true, archived: true, starred: true };
-  expect(sent.map(m => m.state)).toEqual(state === 'rules' ? ['rules', 'rules'] :
-    [state === 'source' ? { read: false, archived: false, starred: true } : archived, archived]);
+  expect(sent.map(m => m.state)).toEqual([
+    inbound, state === 'rules' ? 'rules' : { read: true, archived: true, starred: true },
+  ]);
   expect(report).toHaveBeenCalledTimes(1);
   expect(report.mock.calls[0]![0]).not.toContain('etaSeconds');
 });
