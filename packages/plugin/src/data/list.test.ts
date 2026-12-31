@@ -121,6 +121,19 @@ describe('mail list', () => {
   });
 });
 
+it('lists sent mail whether or not it is archived, and keeps its thread together', async () => {
+  const host = new TestHost([
+    message(1, { direction: 'Outbound', to: ['friend@example.test'], threadId: 'A' }, { archived_at: 'archived' }),
+    message(2, { direction: 'Inbound', threadId: 'A' }),
+    message(3, { direction: 'Outbound' }),
+    message(4, { direction: 'Inbound' }, { archived_at: 'archived' }),
+    message(5),
+  ]);
+  const list = await loadList(host, { folder: 'sent' });
+  expect(rows(list).map(row => [row.latest.id, row.members.map(member => member.id).sort()])).toEqual([['3', ['3']], ['1', ['1', '2']]]);
+  expect(await subjects(host, { folder: 'archive' })).toEqual(['Subject 4', 'Subject 1']);
+});
+
 it('binds by name, stores IDs in the draft and validates saved IDs even after renames', () => {
   const { draft } = emailBinding([tag], { layout: 'wide' });
   const renamed = { ...tag, name: 'Post', fields: tag.fields.map(field => ({ ...field, name: field.field_id })) };

@@ -42,6 +42,9 @@ function matches(entry: Entry, node: FilterNode, item?: FieldValue): boolean {
     case 'title': return compare(entry.title, node.value, node.operator);
     case 'field': {
       const field = entry.field_values[node.field_id];
+      if (field?.type === 'enum' && node.value.type === 'enum') {
+        return compare(field.value.variant_id, node.value.value.variant_id, node.operator);
+      }
       return field?.type === node.value.type && compare(field.value, node.value.value, node.operator);
     }
     case 'items': {

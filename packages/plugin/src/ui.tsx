@@ -1,5 +1,14 @@
 import type { Tag } from '@comnipl/miloa-plugin-contract';
 import { useId, useRef, type ReactNode } from 'react';
+import type { Query } from './data';
+
+export const folders = {
+  inbox: { name: 'Inbox', icon: 'inbox', empty: 'New emails will appear here.' },
+  starred: { name: 'Starred', icon: 'star', empty: 'Starred emails will appear here.' },
+  sent: { name: 'Sent', icon: 'sent', empty: 'Sent emails you import will appear here.' },
+  archive: { name: 'Archive', icon: 'archive', empty: 'Archived emails will appear here.' },
+  all: { name: 'All Mail', icon: 'mail', empty: 'New emails will appear here.' },
+} satisfies Record<NonNullable<Query['folder']>, { name: string; icon: string; empty: string }>;
 
 const icons = import.meta.glob<string>('./icons/*.svg', { eager: true, import: 'default', query: '?inline' });
 

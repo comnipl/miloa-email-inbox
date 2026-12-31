@@ -208,6 +208,29 @@ await test('a filtered-out message stays live and a workspace denial has a speci
   await outer.getByText('This email is no longer available').waitFor();
 });
 
+await test('Sent shows recipients and keeps a row after an edit, and Archive lists archived mail', async t => {
+  const host = new TestHost([
+    message(1, { direction: 'Outbound', fromName: 'Me', to: ['friend@example.test'] }, { archived_at: 'archived' }),
+    message(2, { direction: 'Inbound', fromName: 'Shop' }, { archived_at: 'archived' }),
+    message(3, { direction: 'Inbound', fromName: 'News' }),
+  ]);
+  const { outer } = await inbox(t, host);
+  const button = (name: string) => outer.getByRole('button', { name, exact: true });
+  const titles = () => outer.locator('.summary b').allTextContents();
+  await outer.locator('.summary').getByText('Subject 3').waitFor();
+  await button('Mailbox').click();
+  await button('Sent').click();
+  await outer.locator('.summary').getByText('To: friend@example.test').click();
+  assert.deepEqual(await titles(), ['Subject 1']);
+  await button('Star email').click();
+  await outer.locator('.summary .starred').waitFor();
+  assert.deepEqual(await titles(), ['Subject 1']);
+  await button('Mailbox').click();
+  await outer.locator('.menu').getByRole('button', { name: 'Archive', exact: true }).click();
+  await outer.locator('.summary').getByText('Subject 2').waitFor();
+  assert.deepEqual(await titles(), ['Subject 2', 'Subject 1']);
+});
+
 await test('filter-only empty results and keyboard date entry', async t => {
   const host = new TestHost([message(1, { read: true })]);
   const { outer, page } = await inbox(t, host);

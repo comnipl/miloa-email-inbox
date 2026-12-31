@@ -11,7 +11,7 @@ export type SearchField = 'subject' | 'sender' | 'recipient' | 'snippet';
 export const defaults: ReadonlySet<SearchField> = new Set(['subject', 'sender', 'snippet']);
 
 export interface Query {
-  folder?: 'inbox' | 'archive' | 'all' | 'starred';
+  folder?: 'inbox' | 'starred' | 'sent' | 'archive' | 'all';
   account?: string;
   text?: string;
   in?: ReadonlySet<SearchField>;
@@ -95,6 +95,10 @@ export function criteria(source: Source, query: Query): CountEntries {
   if (query.starred || folder === 'starred') conditions.push({
     kind: 'field', field_id: f.starred, operator: 'eq', value: { type: 'boolean', value: true },
   });
+  if (folder === 'sent') conditions.push({
+    kind: 'field', field_id: f.direction, operator: 'eq',
+    value: { type: 'enum', value: { variant_id: source.ids.direction.Outbound, field_values: {} } },
+  });
   if (since) conditions.push({
     kind: 'field', field_id: f.receivedAt, operator: 'gte', value: { type: 'date_time', value: since },
   });
@@ -108,8 +112,7 @@ export function criteria(source: Source, query: Query): CountEntries {
   });
   const needle = query.text?.trim();
   if (needle) scan.push(matches(source.ids, needle, query.in));
-  const archived = folder === 'archive' ? 'only'
-    : folder === 'all' || folder === 'starred' ? 'include' : 'exclude';
+  const archived = folder === 'archive' ? 'only' : !folder || folder === 'inbox' ? 'exclude' : 'include';
   const check: FilterNode | undefined = scan.length > 1 ? { kind: 'and', conditions: scan } : scan[0];
   const scanArrays = query.attachments || query.in?.has('recipient');
   return { filter: scope(source, conditions, check, scanArrays), archived };

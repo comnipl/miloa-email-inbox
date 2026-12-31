@@ -2,7 +2,7 @@ import type { Tag } from '@comnipl/miloa-plugin-contract';
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { Problem, Query, useMailList } from './data';
 import type { Row } from './actions';
-import { dateLabel, Icon, Label, sender, Status, subjectLabel } from './ui';
+import { dateLabel, folders, Icon, Label, sender, Status, subjectLabel } from './ui';
 
 export function Loading() {
   return <div className="skeleton" role="status" aria-label="Loading emails">
@@ -41,8 +41,8 @@ interface ListProps {
   scroll: RefObject<HTMLDivElement | null>;
 }
 
-function Item({ row, tags, selected, toggle, open, current, cursor }: Pick<ListProps,
-  'tags' | 'selected' | 'toggle' | 'open' | 'current' | 'cursor'> & { row: Row }) {
+function Item({ row, query, tags, selected, toggle, open, current, cursor }: Pick<ListProps,
+  'query' | 'tags' | 'selected' | 'toggle' | 'open' | 'current' | 'cursor'> & { row: Row }) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const held = useRef(false);
   function cancel() { clearTimeout(timer.current); }
@@ -52,7 +52,8 @@ function Item({ row, tags, selected, toggle, open, current, cursor }: Pick<ListP
   const subject = subjectLabel(latest.email.subject);
   const active = selected.size ? checked : current === key;
   const labels = tags.filter(tag => members.some(mail => mail.tags.includes(tag.id)));
-  const names = [...new Set(members.map(sender))];
+  const names = query.folder === 'sent' ? ['To: ' + (latest.email.to?.join(', ') || 'Unknown recipient')]
+    : [...new Set(members.map(sender))];
   return <div className={'row' + (row.unread ? ' unread' : '') + (active ? ' active' : '')}
     data-cursor={cursor === key}>
     <button className="check" role="checkbox" aria-checked={checked} aria-label={'Select ' + subject}
@@ -93,7 +94,7 @@ export function List(props: ListProps) {
     scroll.current?.scrollTo(0, 0);
     void list.first();
   };
-  const folder = query.folder === 'starred' ? 'Starred' : query.folder === 'all' ? 'All Mail' : 'Inbox';
+  const folder = folders[query.folder ?? 'inbox'];
   return <div className="list grow">
     {!!list.arrivals && <button className="new" onClick={first}>
       <Icon name="down" size={14} />{list.arrivals} new email{list.arrivals === 1 ? '' : 's'}</button>}
@@ -107,8 +108,8 @@ export function List(props: ListProps) {
         ? <Status icon="spinner" title="Still searching"
           message={query.text && query.in?.has('recipient') ? 'No matches so far. Searching recipients can take a while in a large mailbox.' : 'No matches so far.'} />
         : list.loading && <Loading /> : empty && !list.arrivals &&
-          <Status icon="inbox" title={searching ? 'No matches' : 'No emails in ' + folder}
-            message={searching ? 'Try another search.' : 'New emails will appear here.'} />}
+          <Status icon="inbox" title={searching ? 'No matches' : 'No emails in ' + folder.name}
+            message={searching ? 'Try another search.' : folder.empty} />}
       {list.hasMore && !list.error && <div className="more-results">
         {searching && <small>Older emails haven’t been searched yet.</small>}
         <button className="button" disabled={list.loading} onClick={list.loadMore}>
