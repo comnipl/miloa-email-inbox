@@ -128,20 +128,26 @@ test('retries 429 and 5xx with identical bytes, counts individual failures and s
   expect(sent).toHaveLength(6);
 });
 
-async function* source(): AsyncGenerator<SourceMail> {
+async function* source(archived = false): AsyncGenerator<SourceMail> {
   for (const direction of ['Inbound', 'Outbound'] as const) {
     yield { id: direction, raw: Buffer.from('Subject: test\r\n\r\n'), receivedAt: 1, direction,
-      flags: { read: false, starred: true, archived: false } };
+      flags: { read: false, starred: true, archived } };
   }
 }
 
-test.each(['source', 'archived', 'rules'] as const)('sends %s state for inbound and outbound mail', async state => {
+test.each([
+  ['source', true, { read: false, archived: true, starred: true }],
+  ['source', false, { read: false, archived: false, starred: true }],
+  ['inbox', true, { read: true, archived: false, starred: true }],
+  ['archived', false, { read: true, archived: true, starred: true }],
+  ['rules', false, 'rules'],
+] as const)('sends %s state for mail with archived %s in the source', async (state, sourceArchived, inbound) => {
   const client = worker(url, 'example-token');
   const report = vi.fn();
-  await submit(source(), mailbox, state, client, 2, report);
-  const archived = { read: true, archived: true, starred: true };
-  expect(sent.map(m => m.state)).toEqual(state === 'rules' ? ['rules', 'rules'] :
-    [state === 'source' ? { read: false, archived: false, starred: true } : archived, archived]);
+  await submit(source(sourceArchived), mailbox, state, client, 2, report);
+  expect(sent.map(m => m.state)).toEqual([
+    inbound, state === 'rules' ? 'rules' : { read: true, archived: true, starred: true },
+  ]);
   expect(report).toHaveBeenCalledTimes(1);
   expect(report.mock.calls[0]![0]).not.toContain('etaSeconds');
 });
@@ -169,9 +175,9 @@ test('retries network errors and samples registration at least ten seconds apart
 
 test('reports original flags separately from the selected state', async () => {
   await writeFile(path, record('one', 'Inbox,Unread'));
-  const result = await cli(path, '--state', 'archived');
+  const result = await cli(path, '--state', 'inbox');
   const summary = JSON.parse(result.stdout.trim().split('\n').at(-1)!);
-  expect(summary).toMatchObject({ preview: { sourceFlags: { unread: 1, archived: 0 } }, state: 'archived' });
+  expect(summary).toMatchObject({ preview: { sourceFlags: { unread: 1, archived: 0 } }, state: 'inbox' });
 });
 
 test('a failed status sample does not interrupt uploads or delay them for retries', async () => {

@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util';
 import { parseImportMailbox } from '@inbox/schema';
-import { ImportError, preview, submit, worker } from './import';
+import { ImportError, isState, preview, submit, worker } from './import';
 import { labelMap, readMbox, scanCounts } from './mbox';
 
 function options() {
@@ -14,7 +14,7 @@ function options() {
   });
   const { apply, status, state, sent = false } = values;
   if (status ? paths.length || apply || sent || values.label : !paths.length) throw new Error();
-  if (state !== 'source' && state !== 'archived' && state !== 'rules') throw new Error();
+  if (!isState(state)) throw new Error();
   return { paths, mailbox: parseImportMailbox(values.mailbox), apply, status, state, sent, map: labelMap(values.label) } as const;
 }
 
@@ -31,7 +31,7 @@ async function main() {
   try {
     args = options();
   } catch {
-    throw new ImportError('Usage: pnpm import-mail --mailbox ADDRESS (--status | FILE... [--state source|archived|rules] [--sent] [--label KEY=NAME] [--apply])');
+    throw new ImportError('Usage: pnpm import-mail --mailbox ADDRESS (--status | FILE... [--state source|inbox|archived|rules] [--sent] [--label KEY=NAME] [--apply])');
   }
   const { paths, mailbox, apply, status, state, sent, map } = args;
   const { WORKER_URL, ADMIN_TOKEN } = process.env;

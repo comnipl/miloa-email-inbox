@@ -12,7 +12,9 @@ export type SourceMail = {
   direction: ImportMetadata['direction'];
   flags: Exclude<ImportMetadata['state'], 'rules'>;
 };
-export type State = 'source' | 'archived' | 'rules';
+const states = ['source', 'inbox', 'archived', 'rules'] as const;
+export type State = typeof states[number];
+export const isState = (value: string): value is State => (states as readonly string[]).includes(value);
 
 function metadata(mail: SourceMail, mailbox: string, state: State): ImportMetadata {
   const { id, receivedAt, direction, flags } = mail;
@@ -20,7 +22,8 @@ function metadata(mail: SourceMail, mailbox: string, state: State): ImportMetada
   return parseImportMetadata({
     key, mailbox, receivedAt, direction,
     state: state === 'rules' ? 'rules' : direction === 'Outbound' || state === 'archived'
-      ? { read: true, archived: true, starred: flags.starred } : flags,
+      ? { read: true, archived: true, starred: flags.starred }
+      : state === 'inbox' ? { read: true, archived: false, starred: flags.starred } : flags,
   });
 }
 

@@ -68,7 +68,7 @@ The CLI prints one JSON line per input file (in argument order), followed by one
 | `sourceFlags` | Counts of `unread`, `starred` and `archived` in the source before the selected mode takes effect. |
 | `existing` | Eligible messages already present in the Worker ledger (online preview only). |
 | `from`, `to` | Earliest and latest times in UTC, omitted for an empty selection. The CLI uses the separator date, then the outermost `Received`, then `Date`. |
-| `state` | Selected `--state` mode (`source`, `archived`, or `rules`). |
+| `state` | Selected `--state` mode (`source`, `inbox`, `archived`, or `rules`). |
 
 Before applying, confirm that `from`/`to`, `total`, `inbound`/`outbound`, `labels`, `excluded`, and `defaulted` look right, `invalid` is `0`, and `unrecognized` is `false`.
 
@@ -79,6 +79,7 @@ Before applying, confirm that `from`/`to`, `total`, `inbound`/`outbound`, `label
 | Mode | Inbound messages | Outbound messages |
 | --- | --- | --- |
 | `source` (default) | Preserves source `read`, `starred`, and `archived` flags. | Read and archived. Keeps the original star. |
+| `inbox` | Read and not archived, even if archived in the source. Keeps the original star. | Read and archived. Keeps the original star. |
 | `archived` | Read and archived. Keeps the original star. | Read and archived. Keeps the original star. |
 | `rules` | Applies matching Worker `rules` actions (`read`, `star`, `archive`). | `read: true`, `archived: true`, `starred: false`. |
 
