@@ -7,7 +7,7 @@ Use `pnpm import-mail` to preview one or more Gmail exports and upload eligible 
 - From the repository root, enter `nix develop` or use Node 24 and pnpm via Corepack. Run `pnpm install --frozen-lockfile`.
 - Offline preview needs no Worker. Before you connect, [update the Worker](worker-setup.md#update-the-worker) to a version with the historical import endpoints and set its `ADMIN_TOKEN`.
 - Keep mail archives and extracted files outside the repository. Git does not ignore `.mbox` files.
-- **Real Google Takeout exports remain unverified.** Preview your files and check the dates, counts, labels and exclusions before you use `--apply`.
+- **Only Japanese Google Takeout exports have been verified.** Label names depend on the account language, and those exports contained no chats. Preview your files and check the dates, counts, labels and exclusions before you use `--apply`.
 
 ## 1. Export Gmail with Google Takeout
 
@@ -95,7 +95,7 @@ The CLI decodes RFC 2047 words in `X-Gmail-Labels` and matches English and Japan
 | `sent` | `Sent`, `Sent Mail`, `送信済み`, `送信済みメール` | `Outbound` unless `inbox` is also present (messages with both `sent` and `inbox` are `Inbound`). |
 | `unread` | `Unread`, `未読` | `read: false`. |
 | `starred` | `Starred`, `スター付き` | `starred: true`. |
-| `spam` | `Spam`, `迷惑メール` | Excluded. |
+| `spam` | `Spam`, `スパム`, `迷惑メール` | Excluded. |
 | `trash` | `Trash`, `Bin`, `ゴミ箱` | Excluded. |
 | `draft` | `Draft`, `Drafts`, `下書き` | Excluded. |
 | `chat` | `Chat`, `Chats`, `チャット` | Excluded. |

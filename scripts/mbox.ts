@@ -9,7 +9,7 @@ const names = {
   sent: ['Sent', 'Sent Mail', '送信済み', '送信済みメール'],
   unread: ['Unread', '未読'],
   starred: ['Starred', 'スター付き'],
-  spam: ['Spam', '迷惑メール'],
+  spam: ['Spam', 'スパム', '迷惑メール'],
   trash: ['Trash', 'Bin', 'ゴミ箱'],
   draft: ['Draft', 'Drafts', '下書き'],
   chat: ['Chat', 'Chats', 'チャット'],
