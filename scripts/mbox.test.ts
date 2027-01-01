@@ -55,12 +55,12 @@ test('uses the outer Received before Date, and preserves read status for other m
 });
 
 test('counts exclusions, corrupt records and the first bad line', async () => {
-  const labels = ['Spam', 'ゴミ箱', 'Drafts', 'チャット', '迷惑メール', 'Trash', '下書き', 'Chats'];
+  const labels = ['Spam', 'ゴミ箱', 'Drafts', 'チャット', '迷惑メール', 'スパム', 'Trash', '下書き', 'Chats'];
   await writeFile(path, 'junk\n' + labels.map(label => start + subject + 'X-Gmail-Labels: Inbox,' + label + '\n\na\n').join('') +
     start + 'broken\n\na\n' + start + subject);
   const { mail, counts } = await read();
   expect(mail).toHaveLength(0);
-  expect(counts).toMatchObject({ invalid: 3, firstInvalidLine: 1, excluded: { spam: 2, trash: 2, draft: 2, chat: 2 } });
+  expect(counts).toMatchObject({ invalid: 3, firstInvalidLine: 1, excluded: { spam: 3, trash: 2, draft: 2, chat: 2 } });
 });
 
 test('applies the size limit after normalization and recovers after a long line', async () => {
